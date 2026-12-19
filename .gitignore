@@ -4,5 +4,6 @@
 /*.saved
 /*.elf
 /*.bin
+/*.img
 /mnt/
 /.vscode

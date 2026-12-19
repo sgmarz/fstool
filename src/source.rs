@@ -2,7 +2,7 @@
 //!
 //! © Stephen Marz
 //! 8 June 2026
-use crate::{State, run};
+use crate::repl::{State, run};
 use std::{
     env::home_dir,
     fs::File,

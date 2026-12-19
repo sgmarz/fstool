@@ -23,14 +23,21 @@ impl MinixFileSystem {
             imap: Bitmap::default(),
             zmap: Bitmap::default(),
             inodes: Vec::default(),
-            tree: Vec::default(),
             stream,
             bcache: BlockCache::default(),
         })
     }
 }
 
-pub fn check_valid<'a, U: io::Read + io::Seek>(stream: &'a mut U) -> io::Result<bool> {
+/// Whether the stream holds a Minix 3 file system: the magic number must
+/// match and the geometry must be sane.
+pub fn check_valid<U: io::Read + io::Seek>(stream: &mut U) -> io::Result<bool> {
     let sb = Superblock::from_stream(stream)?;
-    Ok(sb.is_valid())
+    Ok(sb.is_valid()
+        && sb.block_size.is_power_of_two()
+        && sb.block_size >= 1024
+        && sb.num_inodes > 0
+        && sb.imap_blocks > 0
+        && sb.zmap_blocks > 0
+        && (sb.first_data_zone as u32) < sb.num_zones)
 }

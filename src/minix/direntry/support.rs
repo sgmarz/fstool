@@ -16,12 +16,18 @@ impl DirEntry {
         }
     }
 
-    pub fn from_bytes_mut<'a>(bytes: &'a mut [u8]) -> Option<&'a mut Self> {
-        assert!(bytes.len() as usize >= size_of::<Self>());
-        unsafe {
-            let ptr = bytes.as_mut_ptr() as *mut Self;
-            ptr.as_mut()
+    /// Copy an entry out of a byte buffer (which needs no particular
+    /// alignment). Returns None if the buffer is too short.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < size_of::<Self>() {
+            return None;
         }
+        Some(unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const Self) })
+    }
+
+    /// The on-disk representation of this entry.
+    pub fn as_bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self as *const Self as *const u8, size_of::<Self>()) }
     }
 
     pub fn name(&self) -> String {

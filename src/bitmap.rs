@@ -4,6 +4,9 @@
 //! and blocks, so have one we can use to quickly find, set, and clear
 //! these bitmaps.
 //!
+//! Only bits `0..max` are meaningful; any extra bits in the final byte(s)
+//! of `map` are ignored by every operation.
+//!
 //! © Stephen Marz
 //! 8 June 2026
 use std::io;
@@ -15,7 +18,10 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    /// Take ownership of `map`, which tracks `max` bits. The number of bits
+    /// is clamped to what `map` can hold.
     pub fn take(map: Vec<u8>, max: usize) -> Self {
+        let max = usize::min(max, map.len() * 8);
         Self { map, max }
     }
 
@@ -24,23 +30,33 @@ impl Bitmap {
     }
 
     pub fn is_index_ok(&self, index: usize) -> bool {
-        let byte_index = index / 8;
-        byte_index <= self.len()
+        index < self.max
     }
 
+    fn bit(&self, index: usize) -> bool {
+        (self.map[index / 8] & (1 << (index % 8))) != 0
+    }
+
+    fn out_of_bounds(index: usize) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("bitmap index {} out of bounds", index),
+        )
+    }
+
+    /// The index of the first clear bit, if any.
     pub fn next(&self) -> Option<usize> {
-        for i in 0..self.len() {
-            if self.map[i] != 0xFF {
-                let end = if 8 * i > self.max {
-                    self.max - 8 * i
+        for (i, &byte) in self.map.iter().enumerate() {
+            if byte == 0xFF {
+                continue;
+            }
+            for j in 0..8 {
+                let index = i * 8 + j;
+                if index >= self.max {
+                    return None;
                 }
-                else {
-                    8
-                };
-                for j in 0..end {
-                    if (self.map[i] & (1 << j)) == 0 {
-                        return Some((i * 8) + j);
-                    }
+                if byte & (1 << j) == 0 {
+                    return Some(index);
                 }
             }
         }
@@ -48,88 +64,53 @@ impl Bitmap {
     }
 
     pub fn take_next(&mut self) -> Option<usize> {
-        if let Some(index) = self.next() {
-            if let Err(_) = self.set(index) {
-                return None;
-            }
-            return Some(index);
-        }
-        None
+        let index = self.next()?;
+        self.set(index).ok()?;
+        Some(index)
     }
 
     pub fn is_set(&self, index: usize) -> io::Result<bool> {
-        let byte_index = index / 8;
-        let bit_index = index % 8;
-        Ok((self.map[byte_index] & (1 << bit_index)) != 0)
+        if !self.is_index_ok(index) {
+            return Err(Self::out_of_bounds(index));
+        }
+        Ok(self.bit(index))
     }
 
     pub fn set(&mut self, index: usize) -> io::Result<()> {
-        let byte_index = index / 8;
-        let bit_index = index % 8;
         if !self.is_index_ok(index) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Index out of bounds",
-            ));
+            return Err(Self::out_of_bounds(index));
         }
-        self.map[byte_index] |= 1 << bit_index;
+        self.map[index / 8] |= 1 << (index % 8);
         Ok(())
     }
 
     pub fn clear(&mut self, index: usize) -> io::Result<()> {
-        let byte_index = index / 8;
-        let bit_index = index % 8;
         if !self.is_index_ok(index) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Index out of bounds",
-            ));
+            return Err(Self::out_of_bounds(index));
         }
-        self.map[byte_index] &= !(1 << bit_index);
+        self.map[index / 8] &= !(1 << (index % 8));
         Ok(())
     }
 
     pub fn count_taken(&self) -> usize {
-        let mut ret = 0;
-        for i in 0..self.map.len() {
-            let end = if (8 * i + 7) > self.max {
-                self.max - 8 * i
-            }
-            else {
-                8
-            };
-            for j in 0..end {
-                if (self.map[i] & (1 << j)) != 0 {
-                    ret += 1;
-                }
+        let full_bytes = self.max / 8;
+        let mut ret: usize = self.map[..full_bytes]
+            .iter()
+            .map(|b| b.count_ones() as usize)
+            .sum();
+        for index in full_bytes * 8..self.max {
+            if self.bit(index) {
+                ret += 1;
             }
         }
         ret
     }
 
     pub fn count_free(&self) -> usize {
-        let mut ret = 0;
-        for i in 0..self.map.len() {
-            let end = if (8 * i + 7) > self.max {
-                self.max - 8 * i
-            }
-            else {
-                8
-            };
-            for j in 0..end {
-                if (self.map[i] & (1 << j)) == 0 {
-                    ret += 1;
-                }
-            }
-        }
-        ret
+        self.max - self.count_taken()
     }
 
     pub fn get_map(&self) -> &[u8] {
         &self.map
-    }
-
-    pub fn get_map_mut(&mut self) -> &mut [u8] {
-        &mut self.map
     }
 }

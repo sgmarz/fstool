@@ -1,300 +1,386 @@
-//! Minix 3 File System Creation Routines
+//! Minix 3 Directory and Node Creation Routines
+//!
+//! Directories are arrays of 64-byte [`DirEntry`] slots spread over the
+//! directory's zones. A slot whose inode is 0 is free. The directory size is
+//! the byte extent of the used slots, as in Minix itself.
 //!
 //! © Stephen Marz
 //! 8 June 2026
-use crate::fs::{FileSystem, FileType};
-use crate::minix::{MinixFileSystem, consts, consts::DIR_ENTRY_BYTES, direntry::DirEntry};
-use crate::path::{fname_from_path, get_item, split_items, split_path};
-use crate::stat;
+use crate::fs::{FileSystem, FileType, InodeOperations, NewAttr};
+use crate::minix::{
+    MinixFileSystem, consts, consts::DIR_ENTRY_BYTES, direntry::DirEntry, inode::Inode,
+};
 use std::io::{self, Error, ErrorKind};
 
-/// Create a new file, directory, symlink, device node, fifo, or socket at the specified
-/// absolute path. The path is needed to create the directory entry to link the new node
-/// into the filesystem. The new node is allocated on disk, not in the in-memory tree.
-pub fn create(fs: &mut MinixFileSystem, abs_path: &String, ftype: FileType) -> io::Result<u64> {
-    let inode_num = match ftype {
-        FileType::Directory => create_dir(fs, abs_path)?,
-        FileType::Regular => create_file(fs)?,
-        FileType::Symlink => create_symlink(fs)?,
-        FileType::BlockDevice | FileType::CharacterDevice => {
-            create_node(fs, abs_path, ftype, 0, 0)?
+/// The location of a directory entry.
+pub struct Slot {
+    /// The zone holding the entry.
+    pub zone: u64,
+    /// Byte offset of the entry inside the zone.
+    pub offset: usize,
+    /// Byte offset of the entry inside the directory.
+    pub logical: u64,
+    pub inode: u64,
+    pub name: String,
+}
+
+impl MinixFileSystem {
+    /// Make sure `ino` is a directory.
+    pub(crate) fn require_dir(&self, ino: u64) -> io::Result<()> {
+        if !self.inode_ref(ino)?.is_dir() {
+            return Err(Error::new(
+                ErrorKind::NotADirectory,
+                format!("inode {} is not a directory", ino),
+            ));
         }
-        FileType::Fifo => create_fifo(fs)?,
-        FileType::Socket => create_socket(fs)?,
-        _ => {
+        Ok(())
+    }
+
+    /// Visit every slot (used and free) of a directory.
+    pub(crate) fn dir_slots(&mut self, dir: u64) -> io::Result<Vec<Slot>> {
+        self.require_dir(dir)?;
+        let bsize = self.superblock.block_size as usize;
+        let zones = self.zone_list(dir)?;
+        let mut data = vec![0u8; bsize];
+        let mut out = Vec::new();
+        for (i, &zone) in zones.iter().enumerate() {
+            self.read_zone(zone, &mut data)?;
+            for off in (0..bsize).step_by(DIR_ENTRY_BYTES as usize) {
+                let Some(d) = DirEntry::from_bytes(&data[off..]) else {
+                    continue;
+                };
+                out.push(Slot {
+                    zone,
+                    offset: off,
+                    logical: (i * bsize + off) as u64,
+                    inode: d.inode as u64,
+                    name: d.name(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Find the used slot called `name` in `dir`.
+    pub(crate) fn find_slot(&mut self, dir: u64, name: &str) -> io::Result<Slot> {
+        self.dir_slots(dir)?
+            .into_iter()
+            .find(|s| s.inode != 0 && s.name == name)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::NotFound,
+                    format!("{}: No such file or directory.", name),
+                )
+            })
+    }
+
+    /// Overwrite the entry at `slot` with (`inode`, `name`).
+    fn write_slot(&mut self, slot: &Slot, inode: u64, name: &str) -> io::Result<()> {
+        let bsize = self.superblock.block_size as usize;
+        let mut data = vec![0u8; bsize];
+        self.read_zone(slot.zone, &mut data)?;
+        let entry = DirEntry::new(inode as u32, name);
+        data[slot.offset..slot.offset + DIR_ENTRY_BYTES as usize].copy_from_slice(entry.as_bytes());
+        self.write_zone(slot.zone, &data)
+    }
+
+    fn touch_dir(&mut self, dir: u64, time: u64) -> io::Result<()> {
+        let inode = self.inode_mut_ref(dir)?;
+        inode.mtime = time as u32;
+        inode.ctime = time as u32;
+        Ok(())
+    }
+
+    /// Add the entry (`name` → `inode`) to `dir`, growing the directory if no
+    /// free slot is available.
+    pub(crate) fn add_dentry(&mut self, dir: u64, name: &str, inode: u64) -> io::Result<()> {
+        validate_name(name)?;
+        let slots = self.dir_slots(dir)?;
+        if slots.iter().any(|s| s.inode != 0 && s.name == name) {
+            return Err(Error::new(
+                ErrorKind::AlreadyExists,
+                format!("{}: File exists.", name),
+            ));
+        }
+        let entry_size = DIR_ENTRY_BYTES;
+        if let Some(slot) = slots.iter().find(|s| s.inode == 0) {
+            self.write_slot(slot, inode, name)?;
+            let end = slot.logical + entry_size;
+            let dinode = self.inode_mut_ref(dir)?;
+            if (dinode.size as u64) < end {
+                dinode.size = end as u32;
+            }
+            return Ok(());
+        }
+        // No free slot: append a zone. The directory's size is first set to
+        // exactly cover its existing zones so truncate() appends after them.
+        let bsize = self.superblock.block_size as u64;
+        let extent = (slots.len() as u64 * entry_size).div_ceil(bsize) * bsize;
+        self.inode_mut_ref(dir)?.size = extent as u32;
+        self.truncate(dir, extent + entry_size)?;
+        let entry = DirEntry::new(inode as u32, name);
+        self.write_file(dir, extent, entry.as_bytes())?;
+        Ok(())
+    }
+
+    /// Clear the entry called `name` in `dir` and return its inode number.
+    pub(crate) fn remove_dentry(&mut self, dir: u64, name: &str) -> io::Result<u64> {
+        let slot = self.find_slot(dir, name)?;
+        self.write_slot(&slot, 0, "")?;
+        Ok(slot.inode)
+    }
+
+    /// Point the `..` entry of directory `dir` at `parent`.
+    pub(crate) fn set_dotdot(&mut self, dir: u64, parent: u64) -> io::Result<()> {
+        let slot = self.find_slot(dir, "..")?;
+        self.write_slot(&slot, parent, "..")
+    }
+
+    /// Allocate an inode and initialize it from `attr`.
+    fn alloc_inode(&mut self, ftype: FileType, attr: &NewAttr) -> io::Result<u64> {
+        let ino = match self.imap.take_next() {
+            Some(i) if i > 0 => i as u64,
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::StorageFull,
+                    "no inodes left to allocate",
+                ));
+            }
+        };
+        let type_bits: u16 = ftype.into();
+        let time = attr.time as u32;
+        let inode = self.inode_mut_ref(ino)?;
+        *inode = Inode {
+            mode: type_bits | (attr.mode & 0o7777),
+            nlinks: 1,
+            uid: attr.uid as u16,
+            gid: attr.gid as u16,
+            size: 0,
+            atime: time,
+            mtime: time,
+            ctime: time,
+            zones: [0; consts::NUM_ZONE_POINTERS],
+        };
+        Ok(ino)
+    }
+
+    /// Return an inode to the inode bitmap and clear it.
+    pub(crate) fn free_inode(&mut self, ino: u64) -> io::Result<()> {
+        *self.inode_mut_ref(ino)? = Inode::default();
+        self.imap.clear(ino as usize)
+    }
+
+    pub(crate) fn create_node(
+        &mut self,
+        dir: u64,
+        name: &str,
+        ftype: FileType,
+        attr: &NewAttr,
+    ) -> io::Result<u64> {
+        validate_name(name)?;
+        self.require_dir(dir)?;
+        if self.find_slot(dir, name).is_ok() {
+            return Err(Error::new(
+                ErrorKind::AlreadyExists,
+                format!("{}: File exists.", name),
+            ));
+        }
+        if ftype == FileType::Invalid {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 format!("invalid file type: {:?}", ftype),
             ));
         }
-    };
-    create_dentry(fs, inode_num, abs_path)?;
-    Ok(inode_num)
-}
-
-/// Allocates a fresh inode, sets its mode, link count, and initialises size
-/// to 0.  Returns the new inode number.
-fn alloc_inode(fs: &mut MinixFileSystem, mode: u16, nlinks: u16) -> io::Result<u64> {
-    let inode_num = fs.get_superblock_mut().allocate_inode()?;
-    let inode = fs.get_inode_mut(inode_num)?;
-    inode.set_mode(mode);
-    inode.set_nlinks(nlinks as u32);
-    inode.set_size(0);
-    Ok(inode_num)
-}
-
-/// Creates a new directory at the specified absolute path.  Returns the new
-/// inode number on success.  The caller is responsible for ensuring the inode is
-/// allocated and initialized before calling create_dentry to link it into the tree.
-fn create_dir(fs: &mut MinixFileSystem, abs_path: &String) -> io::Result<u64> {
-    // rwxr-xr-x  (callers can chmod later)
-    let mode = stat::S_IFDIR | 0o755;
-
-    // Resolve the parent inode *before* allocating anything so that a missing
-    // parent fails cheaply.
-    let sequence = split_path(abs_path);
-    let parent_inode_num: u64 = if sequence.len() > 1 {
-        let parent_path = sequence[..sequence.len() - 1].join("/");
-        get_item(fs, &parent_path)?.inode()
-    }
-    else {
-        // Direct child of root — find the root through the "." entry.
-        fs.tree
-            .iter()
-            .find(|it| it.name() == ".")
-            .map(|it| it.inode())
-            .ok_or_else(|| Error::new(ErrorKind::NotFound, "root inode not found"))?
-    };
-
-    // nlinks starts at 2: one for its entry in the parent, one for ".".
-    let inode_num = alloc_inode(fs, mode, 2)?;
-
-    // Allocate one data block to hold "." and "..".
-    let block_num = fs.get_superblock_mut().allocate_block()?;
-    let block_size = fs.get_superblock().get_block_size() as usize;
-    let mut bdata = vec![0u8; block_size];
-
-    // "." — points to this directory itself.
-    if let Some(dot) = DirEntry::from_bytes_mut(&mut bdata[..]) {
-        dot.inode = inode_num as u32;
-        dot.name = [0; consts::DIR_ENTRY_NAME_SIZE];
-        dot.name[0] = b'.';
+        let ino = self.alloc_inode(ftype, attr)?;
+        if let Err(e) = self.init_node(ino, dir, ftype, attr) {
+            let _ = self.free_all_zones(ino);
+            let _ = self.free_inode(ino);
+            return Err(e);
+        }
+        if let Err(e) = self.add_dentry(dir, name, ino) {
+            let _ = self.free_all_zones(ino);
+            let _ = self.free_inode(ino);
+            return Err(e);
+        }
+        if ftype == FileType::Directory {
+            // The new directory's ".." is a link to the parent.
+            let parent = self.inode_mut_ref(dir)?;
+            parent.nlinks = parent.nlinks.saturating_add(1);
+        }
+        self.touch_dir(dir, attr.time)?;
+        Ok(ino)
     }
 
-    // ".." — points to the parent directory.
-    if let Some(dotdot) = DirEntry::from_bytes_mut(&mut bdata[DIR_ENTRY_BYTES as usize..]) {
-        dotdot.inode = parent_inode_num as u32;
-        dotdot.name = [0; consts::DIR_ENTRY_NAME_SIZE];
-        dotdot.name[0] = b'.';
-        dotdot.name[1] = b'.';
+    /// Type-specific initialization of a freshly allocated inode.
+    fn init_node(&mut self, ino: u64, dir: u64, ftype: FileType, attr: &NewAttr) -> io::Result<()> {
+        match ftype {
+            FileType::Directory => {
+                // A directory starts with "." and "..", and has two links:
+                // its entry in the parent and its own ".".
+                let zone = self.alloc_zone()?;
+                let bsize = self.superblock.block_size as usize;
+                let mut data = vec![0u8; bsize];
+                let dot = DirEntry::new(ino as u32, ".");
+                let dotdot = DirEntry::new(dir as u32, "..");
+                let n = DIR_ENTRY_BYTES as usize;
+                data[..n].copy_from_slice(dot.as_bytes());
+                data[n..2 * n].copy_from_slice(dotdot.as_bytes());
+                self.write_zone(zone, &data)?;
+                let inode = self.inode_mut_ref(ino)?;
+                inode.zones[0] = zone as u32;
+                inode.size = 2 * DIR_ENTRY_BYTES as u32;
+                inode.nlinks = 2;
+            }
+            FileType::BlockDevice | FileType::CharacterDevice => {
+                // Minix packs the device number into zone 0:
+                // bits 15..8 = major, bits 7..0 = minor.
+                self.inode_mut_ref(ino)?
+                    .set_node(attr.rdev.0, attr.rdev.1);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
-    fs.write_block(block_num, &bdata)?;
-
-    // Wire the block into the new inode and set the directory size.
-    {
-        let inode = fs.get_inode_mut(inode_num)?;
-        let mut inode_blocks = inode.get_blocks();
-        inode_blocks[0] = block_num;
-        inode.set_blocks(&inode_blocks);
-        inode.set_size((2 * DIR_ENTRY_BYTES) as u64);
-    }
-
-    // Every new subdirectory's ".." entry adds a hard link to the parent.
-    {
-        let parent_nlinks = fs.get_inode(parent_inode_num)?.get_nlinks();
-        fs.get_inode_mut(parent_inode_num)?
-            .set_nlinks(parent_nlinks + 1);
-    }
-
-    Ok(inode_num)
-}
-
-fn create_file(fs: &mut MinixFileSystem) -> io::Result<u64> {
-    // rw-r--r--
-    let mode = stat::S_IFREG | 0o644;
-    let inode_num = alloc_inode(fs, mode, 1)?;
-    Ok(inode_num)
-}
-
-fn create_symlink(fs: &mut MinixFileSystem) -> io::Result<u64> {
-    // Symlinks conventionally carry 0o777; the target's permissions govern
-    // real access control.
-    let mode = stat::S_IFLNK | 0o777;
-    let inode_num = alloc_inode(fs, mode, 1)?;
-    Ok(inode_num)
-}
-
-fn create_node(
-    fs: &mut MinixFileSystem,
-    abs_path: &String,
-    node_type: FileType,
-    major: u16,
-    minor: u16,
-) -> io::Result<u64> {
-    assert!(node_type == FileType::BlockDevice || node_type == FileType::CharacterDevice);
-    let mode = match node_type {
-        FileType::BlockDevice => stat::S_IFBLK | 0o660,
-        FileType::CharacterDevice => stat::S_IFCHR | 0o660,
-        _ => unreachable!(),
-    };
-    let inode_num = alloc_inode(fs, mode, 1)?;
-    // In Minix3 the device number is packed into zone[0]:
-    //   bits 15..8 = major, bits 7..0 = minor.
-    let dev = ((major as u64) << 8) | (minor as u64);
-    let inode = fs.get_inode_mut(inode_num)?;
-    let mut inode_blocks = inode.get_blocks();
-    inode_blocks[0] = dev;
-    inode.set_blocks(&inode_blocks);
-    create_dentry(fs, inode_num, abs_path)?;
-    Ok(inode_num)
-}
-
-fn create_fifo(fs: &mut MinixFileSystem) -> io::Result<u64> {
-    let mode = stat::S_IFIFO | 0o644;
-    let inode_num = alloc_inode(fs, mode, 1)?;
-    Ok(inode_num)
-}
-
-fn create_socket(fs: &mut MinixFileSystem) -> io::Result<u64> {
-    let mode = stat::S_IFSOCK | 0o600;
-    let inode_num = alloc_inode(fs, mode, 1)?;
-    Ok(inode_num)
-}
-
-/// Creates a directory entry for the given inode at the specified absolute path.
-/// Returns the inode number on success.  The caller is responsible for ensuring the
-/// inode is allocated and initialized before calling this function.
-pub fn create_dentry(fs: &mut MinixFileSystem, inode: u64, abs_path: &String) -> io::Result<u64> {
-    // Verify the inode is actually allocated.
-    if let Ok(val) = fs.imap.is_set(inode as usize) {
-        if !val {
+    pub(crate) fn do_unlink(&mut self, dir: u64, name: &str) -> io::Result<()> {
+        if name == "." || name == ".." {
             return Err(Error::new(
-                ErrorKind::NotConnected,
-                format!("inode {} is not set as taken.", inode),
+                ErrorKind::InvalidInput,
+                format!("cannot remove '{}'", name),
             ));
         }
+        let slot = self.find_slot(dir, name)?;
+        let ino = slot.inode;
+        let is_dir = self.inode_ref(ino)?.is_dir();
+        if is_dir && !self.read_dir(ino)?.is_empty() {
+            return Err(Error::new(
+                ErrorKind::DirectoryNotEmpty,
+                format!("{}: Directory not empty.", name),
+            ));
+        }
+        self.write_slot(&slot, 0, "")?;
+        let now = chrono::Local::now().timestamp() as u64;
+        self.touch_dir(dir, now)?;
+
+        let remaining = if is_dir {
+            // The directory's ".." no longer links to the parent, and the
+            // directory itself goes away regardless of its "." link.
+            let parent = self.inode_mut_ref(dir)?;
+            parent.nlinks = parent.nlinks.saturating_sub(1);
+            0
+        }
+        else {
+            let inode = self.inode_mut_ref(ino)?;
+            inode.nlinks = inode.nlinks.saturating_sub(1);
+            inode.ctime = now as u32;
+            inode.nlinks
+        };
+        if remaining == 0 {
+            let has_zones = {
+                let inode = self.inode_ref(ino)?;
+                inode.is_dir() || inode.is_regular() || inode.is_symlink()
+            };
+            if has_zones {
+                self.free_all_zones(ino)?;
+            }
+            self.free_inode(ino)?;
+        }
+        Ok(())
     }
-    else {
+
+    pub(crate) fn do_link(&mut self, dir: u64, name: &str, ino: u64) -> io::Result<()> {
+        if self.inode_ref(ino)?.is_dir() {
+            return Err(Error::new(
+                ErrorKind::IsADirectory,
+                "hard links to directories are not allowed",
+            ));
+        }
+        self.require_dir(dir)?;
+        self.add_dentry(dir, name, ino)?;
+        let now = chrono::Local::now().timestamp() as u32;
+        let inode = self.inode_mut_ref(ino)?;
+        inode.nlinks = inode.nlinks.saturating_add(1);
+        inode.ctime = now;
+        self.touch_dir(dir, now as u64)
+    }
+
+    pub(crate) fn do_rename(
+        &mut self,
+        src_dir: u64,
+        src_name: &str,
+        dst_dir: u64,
+        dst_name: &str,
+    ) -> io::Result<()> {
+        if [src_name, dst_name].iter().any(|n| *n == "." || *n == "..") {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "cannot rename '.' or '..'",
+            ));
+        }
+        self.require_dir(dst_dir)?;
+        let ino = self.find_slot(src_dir, src_name)?.inode;
+        if self.find_slot(dst_dir, dst_name).is_ok() {
+            return Err(Error::new(
+                ErrorKind::AlreadyExists,
+                format!("{}: File exists.", dst_name),
+            ));
+        }
+        let is_dir = self.inode_ref(ino)?.is_dir();
+        if is_dir && self.is_ancestor(ino, dst_dir)? {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "cannot move a directory into itself",
+            ));
+        }
+        self.add_dentry(dst_dir, dst_name, ino)?;
+        self.remove_dentry(src_dir, src_name)?;
+        let now = chrono::Local::now().timestamp() as u64;
+        self.touch_dir(src_dir, now)?;
+        self.touch_dir(dst_dir, now)?;
+        if is_dir && src_dir != dst_dir {
+            self.set_dotdot(ino, dst_dir)?;
+            let old = self.inode_mut_ref(src_dir)?;
+            old.nlinks = old.nlinks.saturating_sub(1);
+            let new = self.inode_mut_ref(dst_dir)?;
+            new.nlinks = new.nlinks.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// Whether directory `ancestor` is `dir` or one of its ancestors.
+    fn is_ancestor(&mut self, ancestor: u64, mut dir: u64) -> io::Result<bool> {
+        let root = consts::ROOT_INODE;
+        // Bound the walk so a corrupt ".." cycle cannot loop forever.
+        for _ in 0..=self.superblock.num_inodes {
+            if dir == ancestor {
+                return Ok(true);
+            }
+            if dir == root {
+                return Ok(false);
+            }
+            dir = self.find_slot(dir, "..")?.inode;
+        }
+        Ok(false)
+    }
+}
+
+/// Make sure a name can be stored in a Minix directory entry.
+fn validate_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || name.contains('/') || name.contains('\0') {
         return Err(Error::new(
             ErrorKind::InvalidInput,
-            format!("inode {} is out of bounds.", inode),
+            format!("'{}': invalid file name", name),
         ));
     }
-
-    // Fail fast if the path already exists in the tree.
-    if split_items(fs, abs_path).is_ok() {
-        return Err(Error::new(ErrorKind::AlreadyExists, "entry already exists"));
-    }
-
-    let sequence = split_path(abs_path);
-    if sequence.is_empty() {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "cannot create dentry for root directory",
-        ));
-    }
-
-    let fname = fname_from_path(abs_path);
-    let fname_len = fname.len();
-
-    // Validate length early so we don't do unnecessary disk I/O.
-    if fname_len > consts::DIR_ENTRY_NAME_SIZE {
+    if name.len() > consts::DIR_ENTRY_NAME_SIZE {
         return Err(Error::new(
             ErrorKind::InvalidInput,
             format!(
                 "filename {} is too long. Max length is {}",
-                fname,
+                name,
                 consts::DIR_ENTRY_NAME_SIZE
             ),
         ));
     }
-
-    // Locate the parent directory tree item.
-    let dir = if sequence.len() > 1 {
-        get_item(fs, &sequence[..sequence.len() - 1].join("/"))?
-    }
-    else {
-        if let Some(p) = fs.tree.iter().find(|it| it.name().eq(".")) {
-            p.clone()
-        }
-        else {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                format!("{}: No such file or directory.", abs_path),
-            ));
-        }
-    };
-
-    let dir_inode_num = dir.inode();
-    let block_size = fs.get_superblock().get_block_size() as usize;
-    let blocks = fs.get_inode(dir_inode_num)?.get_blocks();
-    let mut bdata = vec![0u8; block_size];
-
-    // Scan existing direct blocks for a free slot (inode == 0).
-    for &blnum in blocks[..consts::INDIRECT_ZONE as usize]
-        .iter()
-        .filter(|&&b| b != 0)
-    {
-        fs.read_block(blnum, &mut bdata)?;
-        for d in (0..block_size).step_by(DIR_ENTRY_BYTES as usize) {
-            if let Some(dent) = DirEntry::from_bytes_mut(&mut bdata[d..]) {
-                if dent.inode == 0 {
-                    dent.inode = inode as u32;
-                    // Zero the name field entirely before writing so there are
-                    // no leftover bytes from a previously deleted entry.
-                    dent.name = [0; consts::DIR_ENTRY_NAME_SIZE];
-                    dent.name[..fname_len].copy_from_slice(fname.as_bytes());
-                    fs.write_block(blnum, &bdata)?;
-                    // Update the directory inode's size to account for the new entry.
-                    let dir_entry_size = consts::DIR_ENTRY_BYTES as u64;
-                    let dir_inode_mut = fs.get_inode_mut(dir_inode_num)?;
-                    let old_size = dir_inode_mut.get_size();
-                    dir_inode_mut.set_size(old_size + dir_entry_size);
-                    return Ok(inode);
-                }
-            }
-        }
-    }
-
-    // No free slot found.  If there is an unused direct-zone
-    // pointer in the parent inode, allocate a fresh block and put the
-    // new entry at position 0.
-    let free_zone_slot = blocks[..consts::INDIRECT_ZONE as usize]
-        .iter()
-        .position(|&b| b == 0);
-
-    if let Some(slot) = free_zone_slot {
-        let new_block = fs.get_superblock_mut().allocate_block()?;
-
-        // Initialise the new block to all-zero, then write our entry first.
-        bdata.iter_mut().for_each(|b| *b = 0);
-        if let Some(dent) = DirEntry::from_bytes_mut(&mut bdata[..]) {
-            dent.inode = inode as u32;
-            dent.name = [0; consts::DIR_ENTRY_NAME_SIZE];
-            dent.name[..fname_len].copy_from_slice(fname.as_bytes());
-        }
-
-        fs.write_block(new_block, &bdata)?;
-
-        // Point the parent inode at the new block and grow its size.
-        {
-            let dir_entry_size = consts::DIR_ENTRY_BYTES as u64;
-            let dir_inode_mut = fs.get_inode_mut(dir_inode_num)?;
-            let mut dir_inode_blocks = dir_inode_mut.get_blocks();
-            dir_inode_blocks[slot] = new_block;
-            dir_inode_mut.set_blocks(&dir_inode_blocks);
-            let old_size = dir_inode_mut.get_size();
-            dir_inode_mut.set_size(old_size + dir_entry_size);
-        }
-
-        return Ok(inode);
-    }
-
-    // All direct zones are occupied and we don't yet handle indirect blocks
-    // for the parent directory here.
-    Err(Error::new(
-        ErrorKind::Other,
-        "no free direntry slot and no unused direct zone in parent directory",
-    ))
+    Ok(())
 }

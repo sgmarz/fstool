@@ -9,10 +9,11 @@ pub mod inode;
 pub mod mkfs;
 pub mod superblock;
 
-use crate::fs::FileSystem;
 
 // Exports
 pub use super::bitmap::Bitmap;
+use crate::fs::{FileSystem, FsDriver};
+use std::fs::File;
 pub use direntry::DirEntry;
 pub use fs::MinixFileSystem;
 pub use fs::check_valid;
@@ -26,10 +27,43 @@ pub(in crate::minix) fn get_indirect_zone(
     zone: u64,
 ) -> io::Result<Vec<consts::ZonePointerType>> {
     let mut buf = vec![0u8; fs.superblock.block_size as usize];
-    fs.read_block(zone, &mut buf)?;
+    fs.read_zone(zone, &mut buf)?;
 
     Ok(buf
         .chunks_exact(consts::ZONE_POINTER_BYTES as usize)
         .map(|chunk| chunk.iter().rfold(0, |acc, &b| (acc << 8) | b as u32))
         .collect())
+}
+
+/// The Minix 3 plug-in.
+pub struct MinixDriver;
+
+/// The registered instance of the Minix 3 driver.
+pub static DRIVER: MinixDriver = MinixDriver;
+
+impl FsDriver for MinixDriver {
+    fn name(&self) -> &'static str {
+        "minix"
+    }
+
+    fn description(&self) -> &'static str {
+        "Minix 3 (V3 superblock, 60-byte names)"
+    }
+
+    fn fs_types(&self) -> &'static [&'static str] {
+        &["minix"]
+    }
+
+    fn probe(&self, image: &mut File) -> io::Result<bool> {
+        // A short or unreadable image simply isn't Minix.
+        Ok(check_valid(image).unwrap_or(false))
+    }
+
+    fn open(&self, image: File, _writable: bool) -> io::Result<Box<dyn FileSystem>> {
+        Ok(Box::new(MinixFileSystem::new(image)?))
+    }
+
+    fn mkfs(&self, _fs_type: &str, image: &mut File, size: u64) -> io::Result<()> {
+        MinixFileSystem::mkfs(image, size)
+    }
 }

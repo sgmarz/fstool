@@ -2,31 +2,19 @@
 //!
 //! © Stephen Marz
 //! 8 June 2026
-use crate::cache::Tree;
-use crate::fs::{FileSystem, FileType, InodeOperations, SuperblockOperations};
-use crate::minix::{DirEntry, MinixFileSystem, consts, get_indirect_zone};
-use crate::minix::{
-    consts::{DIR_ENTRY_BYTES, INDIRECT_ZONE},
-    fs::create,
+use crate::fs::{
+    AllocationData, DirEntry as FsDirEntry, FileSystem, FileType, FsStats, InodeOperations,
+    NewAttr,
 };
-use crate::path::{fname_from_path, remove_item, split_items};
+use crate::minix::{MinixFileSystem, consts, get_indirect_zone};
 use std::io::{self, Error, ErrorKind, Read, Seek, SeekFrom, Write};
 
-impl FileSystem for MinixFileSystem {
-    /// Get the name of the file system.
-    fn name(&self) -> &str {
-        "minix"
-    }
-
-    /// Read a single block into the `data` buffer.
+impl MinixFileSystem {
+    /// Read a single zone into the `data` buffer (up to one block).
     ///
-    /// The block number is relative to the very start of the file system. For example,
-    /// block 0 is the first block (the boot block), and block 1 would be the superblock.
-    ///
-    /// The buffer must be at least as large as the block size of the file system, but it
-    /// may be larger. If the buffer is larger, the implementation should only read up to the block size
-    /// and leave the rest of the buffer unchanged.
-    fn read_block(&mut self, block_num: u64, data: &mut [u8]) -> io::Result<()> {
+    /// The zone number is relative to the very start of the file system, but
+    /// only data zones may be read this way.
+    pub fn read_zone(&mut self, block_num: u64, data: &mut [u8]) -> io::Result<()> {
         if block_num < self.superblock.first_data_zone as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -53,28 +41,111 @@ impl FileSystem for MinixFileSystem {
         let location = block_num * self.superblock.block_size as u64;
         self.stream.seek(SeekFrom::Start(location))?;
         let mut block_data = vec![0u8; self.superblock.block_size as usize];
-        self.stream.read_exact(&mut block_data[..size])?;
+        self.stream.read_exact(&mut block_data)?;
         data[..size].copy_from_slice(&block_data[..size]);
         self.bcache.insert_read(block_num, block_data);
         Ok(())
     }
 
-    /// Write data to a block. The data may be bigger than a block, but only the block
-    /// will be written.
-    ///
-    /// This first writes to cache.
-    fn write_block(&mut self, block_num: u64, data: &[u8]) -> io::Result<()> {
-        let block_size = usize::min(self.superblock.block_size as usize, data.len());
-        if !self
-            .bcache
-            .insert_write(block_num, data[..block_size].to_vec())
-        {
+    /// Write data to a zone. The data may be bigger than a block, but only
+    /// the block will be written. Writes stay in the cache until sync.
+    pub fn write_zone(&mut self, block_num: u64, data: &[u8]) -> io::Result<()> {
+        let bsize = self.superblock.block_size as usize;
+        let mut block = vec![0u8; bsize];
+        let n = usize::min(bsize, data.len());
+        if n < bsize {
+            // Partial writes keep the rest of the block.
+            self.read_zone(block_num, &mut block)?;
+        }
+        block[..n].copy_from_slice(&data[..n]);
+        if !self.bcache.insert_write(block_num, block) {
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
                 "block cache insert failed",
             ));
         }
         Ok(())
+    }
+}
+
+impl FileSystem for MinixFileSystem {
+    fn name(&self) -> &str {
+        "minix"
+    }
+
+    fn root_inode(&self) -> u64 {
+        consts::ROOT_INODE
+    }
+
+    fn stats(&mut self) -> io::Result<FsStats> {
+        Ok(FsStats {
+            block_size: self.superblock.block_size as u64,
+            blocks: AllocationData::new(
+                self.zmap.count_taken() as u64,
+                self.zmap.count_free() as u64,
+            ),
+            inodes: AllocationData::new(
+                self.imap.count_taken() as u64,
+                self.imap.count_free() as u64,
+            ),
+        })
+    }
+
+    fn block_size(&self) -> u64 {
+        self.superblock.block_size as u64
+    }
+
+    fn read_block(&mut self, block: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.read_zone(block, buf)
+    }
+
+    fn get_inode(&mut self, inode_num: u64) -> io::Result<&dyn InodeOperations> {
+        Ok(self.inode_ref(inode_num)?)
+    }
+
+    fn get_inode_mut(&mut self, inode_num: u64) -> io::Result<&mut dyn InodeOperations> {
+        Ok(self.inode_mut_ref(inode_num)?)
+    }
+
+    fn read_dir(&mut self, dir: u64) -> io::Result<Vec<FsDirEntry>> {
+        let mut out = Vec::new();
+        for slot in self.dir_slots(dir)? {
+            if slot.inode == 0 || slot.name == "." || slot.name == ".." {
+                continue;
+            }
+            let ftype = match self.inode_ref(slot.inode) {
+                Ok(i) => i.get_file_type(),
+                // A dangling entry: show it, but as an invalid file.
+                Err(_) => FileType::Invalid,
+            };
+            out.push(FsDirEntry {
+                name: slot.name,
+                ino: slot.inode,
+                ftype,
+            });
+        }
+        Ok(out)
+    }
+
+    fn lookup(&mut self, dir: u64, name: &str) -> io::Result<u64> {
+        Ok(self.find_slot(dir, name)?.inode)
+    }
+
+    fn create(&mut self, dir: u64, name: &str, ftype: FileType, attr: &NewAttr) -> io::Result<u64> {
+        self.create_node(dir, name, ftype, attr)
+    }
+
+    fn link(&mut self, dir: u64, name: &str, ino: u64) -> io::Result<()> {
+        self.do_link(dir, name, ino)
+    }
+
+    fn unlink(&mut self, dir: u64, name: &str) -> io::Result<()> {
+        self.do_unlink(dir, name)
+    }
+
+    fn rename(&mut self, src_dir: u64, src_name: &str, dst_dir: u64, dst_name: &str)
+    -> io::Result<()> {
+        self.do_rename(src_dir, src_name, dst_dir, dst_name)
     }
 
     fn read_file(&mut self, inode_num: u64, offset: u64, buffer: &mut [u8]) -> io::Result<u64> {
@@ -83,10 +154,7 @@ impl FileSystem for MinixFileSystem {
         let inode = self.get_inode(inode_num)?;
         let file_size = inode.get_size();
         if offset >= file_size {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "offset is beyond end of file",
-            ));
+            return Ok(0);
         }
         let mut offset = offset;
         let bytes_to_read = u64::min(buffer_len, file_size - offset);
@@ -106,7 +174,7 @@ impl FileSystem for MinixFileSystem {
                 continue;
             }
             offset = offset % block_size;
-            self.read_block(b, &mut block_data)?;
+            self.read_zone(b, &mut block_data)?;
             let bytes_from_block = u64::min(block_size - offset, bytes_to_read - bytes_read);
             buffer[bytes_read as usize..((bytes_read + bytes_from_block) as usize)]
                 .copy_from_slice(
@@ -129,7 +197,7 @@ impl FileSystem for MinixFileSystem {
                     continue;
                 }
                 offset = offset % block_size;
-                self.read_block(b as u64, &mut block_data)?;
+                self.read_zone(b as u64, &mut block_data)?;
                 let bytes_from_block = u64::min(block_size - offset, bytes_to_read - bytes_read);
                 buffer[(bytes_read as usize)..((bytes_read + bytes_from_block) as usize)]
                     .copy_from_slice(
@@ -157,7 +225,7 @@ impl FileSystem for MinixFileSystem {
                         continue;
                     }
                     offset = offset % block_size;
-                    self.read_block(b as u64, &mut block_data)?;
+                    self.read_zone(b as u64, &mut block_data)?;
                     let bytes_from_block =
                         u64::min(block_size - offset, bytes_to_read - bytes_read);
                     buffer[(bytes_read as usize)..((bytes_read + bytes_from_block) as usize)]
@@ -192,7 +260,7 @@ impl FileSystem for MinixFileSystem {
                             continue;
                         }
                         offset = offset % block_size;
-                        self.read_block(b as u64, &mut block_data)?;
+                        self.read_zone(b as u64, &mut block_data)?;
                         let bytes_from_block =
                             u64::min(block_size - offset, bytes_to_read - bytes_read);
                         buffer[(bytes_read as usize)..((bytes_read + bytes_from_block) as usize)]
@@ -247,12 +315,12 @@ impl FileSystem for MinixFileSystem {
                 }
                 else {
                     let blk_off = cur_offset % bsize;
-                    self.read_block($blk as u64, &mut block_data)?;
+                    self.read_zone($blk as u64, &mut block_data)?;
                     let to_write = u64::min(bsize - blk_off, buffer_len - bytes_written);
                     block_data[blk_off as usize..(blk_off + to_write) as usize].copy_from_slice(
                         &buffer[bytes_written as usize..(bytes_written + to_write) as usize],
                     );
-                    self.write_block($blk as u64, &block_data)?;
+                    self.write_zone($blk as u64, &block_data)?;
                     bytes_written += to_write;
                     cur_offset = 0;
                 }
@@ -379,8 +447,8 @@ impl FileSystem for MinixFileSystem {
             for block_idx in old_num_blocks..new_num_blocks {
                 if block_idx < n_direct {
                     // ---- Direct ----
-                    let nb = self.get_superblock_mut().allocate_block()?;
-                    self.write_block(nb, &zeros)?;
+                    let nb = self.alloc_zone()?;
+                    self.write_zone(nb, &zeros)?;
                     let mut blocks = self.get_inode(inode_num)?.get_blocks();
                     blocks[block_idx] = nb;
                     self.get_inode_mut(inode_num)?.set_blocks(&blocks);
@@ -394,8 +462,8 @@ impl FileSystem for MinixFileSystem {
                     let ind_ptr_blk =
                         { self.get_inode(inode_num)?.get_blocks()[consts::INDIRECT_ZONE as usize] };
                     let ind_ptr_blk = if ind_ptr_blk == 0 {
-                        let nb = self.get_superblock_mut().allocate_block()?;
-                        self.write_block(nb, &zeros)?;
+                        let nb = self.alloc_zone()?;
+                        self.write_zone(nb, &zeros)?;
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
                         blocks[consts::INDIRECT_ZONE as usize] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
@@ -405,12 +473,12 @@ impl FileSystem for MinixFileSystem {
                         ind_ptr_blk
                     };
 
-                    let nb = self.get_superblock_mut().allocate_block()?;
-                    self.write_block(nb, &zeros)?;
+                    let nb = self.alloc_zone()?;
+                    self.write_zone(nb, &zeros)?;
                     let mut buf = zeros.clone();
-                    self.read_block(ind_ptr_blk, &mut buf)?;
+                    self.read_zone(ind_ptr_blk, &mut buf)?;
                     write_ptr(&mut buf, ind_idx, nb);
-                    self.write_block(ind_ptr_blk, &buf)?;
+                    self.write_zone(ind_ptr_blk, &buf)?;
                 }
                 else if block_idx < dind_zone_end {
                     // ---- Double indirect ----
@@ -423,8 +491,8 @@ impl FileSystem for MinixFileSystem {
                         self.get_inode(inode_num)?.get_blocks()[consts::DINDIRECT_ZONE as usize]
                     };
                     let dind_ptr_blk = if dind_ptr_blk == 0 {
-                        let nb = self.get_superblock_mut().allocate_block()?;
-                        self.write_block(nb, &zeros)?;
+                        let nb = self.alloc_zone()?;
+                        self.write_zone(nb, &zeros)?;
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
                         blocks[consts::DINDIRECT_ZONE as usize] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
@@ -436,13 +504,13 @@ impl FileSystem for MinixFileSystem {
 
                     // Level 2: indirect pointer block within dind
                     let mut dind_buf = zeros.clone();
-                    self.read_block(dind_ptr_blk, &mut dind_buf)?;
+                    self.read_zone(dind_ptr_blk, &mut dind_buf)?;
                     let ind_ptr_blk = read_ptr(&dind_buf, ind_i);
                     let ind_ptr_blk = if ind_ptr_blk == 0 {
-                        let nb = self.get_superblock_mut().allocate_block()?;
-                        self.write_block(nb, &zeros)?;
+                        let nb = self.alloc_zone()?;
+                        self.write_zone(nb, &zeros)?;
                         write_ptr(&mut dind_buf, ind_i, nb);
-                        self.write_block(dind_ptr_blk, &dind_buf)?;
+                        self.write_zone(dind_ptr_blk, &dind_buf)?;
                         nb
                     }
                     else {
@@ -450,12 +518,12 @@ impl FileSystem for MinixFileSystem {
                     };
 
                     // Data block
-                    let nb = self.get_superblock_mut().allocate_block()?;
-                    self.write_block(nb, &zeros)?;
+                    let nb = self.alloc_zone()?;
+                    self.write_zone(nb, &zeros)?;
                     let mut ind_buf = zeros.clone();
-                    self.read_block(ind_ptr_blk, &mut ind_buf)?;
+                    self.read_zone(ind_ptr_blk, &mut ind_buf)?;
                     write_ptr(&mut ind_buf, blk_i, nb);
-                    self.write_block(ind_ptr_blk, &ind_buf)?;
+                    self.write_zone(ind_ptr_blk, &ind_buf)?;
                 }
                 else {
                     // ---- Triple indirect ----
@@ -470,8 +538,8 @@ impl FileSystem for MinixFileSystem {
                         self.get_inode(inode_num)?.get_blocks()[consts::TINDIRECT_ZONE as usize]
                     };
                     let tind_ptr_blk = if tind_ptr_blk == 0 {
-                        let nb = self.get_superblock_mut().allocate_block()?;
-                        self.write_block(nb, &zeros)?;
+                        let nb = self.alloc_zone()?;
+                        self.write_zone(nb, &zeros)?;
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
                         blocks[consts::TINDIRECT_ZONE as usize] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
@@ -483,13 +551,13 @@ impl FileSystem for MinixFileSystem {
 
                     // Level 2: dind pointer block within tind
                     let mut tind_buf = zeros.clone();
-                    self.read_block(tind_ptr_blk, &mut tind_buf)?;
+                    self.read_zone(tind_ptr_blk, &mut tind_buf)?;
                     let dind_ptr_blk = read_ptr(&tind_buf, dind_i);
                     let dind_ptr_blk = if dind_ptr_blk == 0 {
-                        let nb = self.get_superblock_mut().allocate_block()?;
-                        self.write_block(nb, &zeros)?;
+                        let nb = self.alloc_zone()?;
+                        self.write_zone(nb, &zeros)?;
                         write_ptr(&mut tind_buf, dind_i, nb);
-                        self.write_block(tind_ptr_blk, &tind_buf)?;
+                        self.write_zone(tind_ptr_blk, &tind_buf)?;
                         nb
                     }
                     else {
@@ -498,13 +566,13 @@ impl FileSystem for MinixFileSystem {
 
                     // Level 3: indirect pointer block within dind
                     let mut dind_buf = zeros.clone();
-                    self.read_block(dind_ptr_blk, &mut dind_buf)?;
+                    self.read_zone(dind_ptr_blk, &mut dind_buf)?;
                     let ind_ptr_blk = read_ptr(&dind_buf, ind_i);
                     let ind_ptr_blk = if ind_ptr_blk == 0 {
-                        let nb = self.get_superblock_mut().allocate_block()?;
-                        self.write_block(nb, &zeros)?;
+                        let nb = self.alloc_zone()?;
+                        self.write_zone(nb, &zeros)?;
                         write_ptr(&mut dind_buf, ind_i, nb);
-                        self.write_block(dind_ptr_blk, &dind_buf)?;
+                        self.write_zone(dind_ptr_blk, &dind_buf)?;
                         nb
                     }
                     else {
@@ -512,12 +580,12 @@ impl FileSystem for MinixFileSystem {
                     };
 
                     // Data block
-                    let nb = self.get_superblock_mut().allocate_block()?;
-                    self.write_block(nb, &zeros)?;
+                    let nb = self.alloc_zone()?;
+                    self.write_zone(nb, &zeros)?;
                     let mut ind_buf = zeros.clone();
-                    self.read_block(ind_ptr_blk, &mut ind_buf)?;
+                    self.read_zone(ind_ptr_blk, &mut ind_buf)?;
                     write_ptr(&mut ind_buf, blk_i, nb);
-                    self.write_block(ind_ptr_blk, &ind_buf)?;
+                    self.write_zone(ind_ptr_blk, &ind_buf)?;
                 }
             }
         }
@@ -533,7 +601,7 @@ impl FileSystem for MinixFileSystem {
             for i in dir_from..dir_to {
                 let blk = { self.get_inode(inode_num)?.get_blocks()[i] };
                 if blk != 0 {
-                    let _ = self.get_superblock_mut().deallocate_block(blk);
+                    let _ = self.free_zone(blk);
                     let mut blocks = self.get_inode(inode_num)?.get_blocks();
                     blocks[i] = 0;
                     self.get_inode_mut(inode_num)?.set_blocks(&blocks);
@@ -552,19 +620,19 @@ impl FileSystem for MinixFileSystem {
                     let entry_to = (old_num_blocks - ind_zone_start).min(ptrs_per_block);
 
                     let mut buf = vec![0u8; bsz];
-                    self.read_block(ind_ptr_blk, &mut buf)?;
+                    self.read_zone(ind_ptr_blk, &mut buf)?;
                     for i in entry_from..entry_to {
                         let blk = read_ptr(&buf, i);
                         if blk != 0 {
-                            let _ = self.get_superblock_mut().deallocate_block(blk);
+                            let _ = self.free_zone(blk);
                             write_ptr(&mut buf, i, 0);
                         }
                     }
-                    self.write_block(ind_ptr_blk, &buf)?;
+                    self.write_zone(ind_ptr_blk, &buf)?;
 
                     // Free the pointer block itself if no indirect entries remain.
                     if new_num_blocks <= ind_zone_start {
-                        let _ = self.get_superblock_mut().deallocate_block(ind_ptr_blk);
+                        let _ = self.free_zone(ind_ptr_blk);
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
                         blocks[consts::INDIRECT_ZONE as usize] = 0;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
@@ -589,7 +657,7 @@ impl FileSystem for MinixFileSystem {
                     let ind_to = (drel_to + ptrs_per_block - 1) / ptrs_per_block;
 
                     let mut dind_buf = vec![0u8; bsz];
-                    self.read_block(dind_ptr_blk, &mut dind_buf)?;
+                    self.read_zone(dind_ptr_blk, &mut dind_buf)?;
                     let mut dind_dirty = false;
 
                     for ind_i in ind_from..ind_to {
@@ -608,20 +676,20 @@ impl FileSystem for MinixFileSystem {
                             };
 
                             let mut ind_buf = vec![0u8; bsz];
-                            self.read_block(ind_ptr_blk, &mut ind_buf)?;
+                            self.read_zone(ind_ptr_blk, &mut ind_buf)?;
                             for j in blk_start..blk_end {
                                 let blk = read_ptr(&ind_buf, j);
                                 if blk != 0 {
-                                    let _ = self.get_superblock_mut().deallocate_block(blk);
+                                    let _ = self.free_zone(blk);
                                     write_ptr(&mut ind_buf, j, 0);
                                 }
                             }
-                            self.write_block(ind_ptr_blk, &ind_buf)?;
+                            self.write_zone(ind_ptr_blk, &ind_buf)?;
 
                             // Free this indirect pointer block if we cleared it from the
                             // start (meaning no kept entries precede the freed range).
                             if blk_start == 0 {
-                                let _ = self.get_superblock_mut().deallocate_block(ind_ptr_blk);
+                                let _ = self.free_zone(ind_ptr_blk);
                                 write_ptr(&mut dind_buf, ind_i, 0);
                                 dind_dirty = true;
                             }
@@ -629,12 +697,12 @@ impl FileSystem for MinixFileSystem {
                     }
 
                     if dind_dirty {
-                        self.write_block(dind_ptr_blk, &dind_buf)?;
+                        self.write_zone(dind_ptr_blk, &dind_buf)?;
                     }
 
                     // Free the dind pointer block if no indirect entries remain.
                     if new_num_blocks <= dind_zone_start {
-                        let _ = self.get_superblock_mut().deallocate_block(dind_ptr_blk);
+                        let _ = self.free_zone(dind_ptr_blk);
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
                         blocks[consts::DINDIRECT_ZONE as usize] = 0;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
@@ -658,7 +726,7 @@ impl FileSystem for MinixFileSystem {
                     let dind_to = (trel_to + ppb2 - 1) / ppb2;
 
                     let mut tind_buf = vec![0u8; bsz];
-                    self.read_block(tind_ptr_blk, &mut tind_buf)?;
+                    self.read_zone(tind_ptr_blk, &mut tind_buf)?;
                     let mut tind_dirty = false;
 
                     for dind_i in dind_from..dind_to {
@@ -672,7 +740,7 @@ impl FileSystem for MinixFileSystem {
                             let ind_to = (drel_to + ptrs_per_block - 1) / ptrs_per_block;
 
                             let mut dind_buf = vec![0u8; bsz];
-                            self.read_block(dind_ptr_blk, &mut dind_buf)?;
+                            self.read_zone(dind_ptr_blk, &mut dind_buf)?;
                             let mut dind_dirty = false;
 
                             for ind_i in ind_from..ind_to {
@@ -690,19 +758,19 @@ impl FileSystem for MinixFileSystem {
                                     };
 
                                     let mut ind_buf = vec![0u8; bsz];
-                                    self.read_block(ind_ptr_blk, &mut ind_buf)?;
+                                    self.read_zone(ind_ptr_blk, &mut ind_buf)?;
                                     for j in blk_start..blk_end {
                                         let blk = read_ptr(&ind_buf, j);
                                         if blk != 0 {
-                                            let _ = self.get_superblock_mut().deallocate_block(blk);
+                                            let _ = self.free_zone(blk);
                                             write_ptr(&mut ind_buf, j, 0);
                                         }
                                     }
-                                    self.write_block(ind_ptr_blk, &ind_buf)?;
+                                    self.write_zone(ind_ptr_blk, &ind_buf)?;
 
                                     if blk_start == 0 {
                                         let _ =
-                                            self.get_superblock_mut().deallocate_block(ind_ptr_blk);
+                                            self.free_zone(ind_ptr_blk);
                                         write_ptr(&mut dind_buf, ind_i, 0);
                                         dind_dirty = true;
                                     }
@@ -710,12 +778,12 @@ impl FileSystem for MinixFileSystem {
                             }
 
                             if dind_dirty {
-                                self.write_block(dind_ptr_blk, &dind_buf)?;
+                                self.write_zone(dind_ptr_blk, &dind_buf)?;
                             }
 
                             // Free the dind pointer block if we cleared it from the start.
                             if drel_from == 0 {
-                                let _ = self.get_superblock_mut().deallocate_block(dind_ptr_blk);
+                                let _ = self.free_zone(dind_ptr_blk);
                                 write_ptr(&mut tind_buf, dind_i, 0);
                                 tind_dirty = true;
                             }
@@ -723,12 +791,12 @@ impl FileSystem for MinixFileSystem {
                     }
 
                     if tind_dirty {
-                        self.write_block(tind_ptr_blk, &tind_buf)?;
+                        self.write_zone(tind_ptr_blk, &tind_buf)?;
                     }
 
                     // Free the tind pointer block if no dind entries remain.
                     if new_num_blocks <= tind_zone_start {
-                        let _ = self.get_superblock_mut().deallocate_block(tind_ptr_blk);
+                        let _ = self.free_zone(tind_ptr_blk);
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
                         blocks[consts::TINDIRECT_ZONE as usize] = 0;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
@@ -741,181 +809,31 @@ impl FileSystem for MinixFileSystem {
         Ok(size)
     }
 
-    fn write_symlink(&mut self, inode: u64, target: &String) -> io::Result<u64> {
+    fn write_symlink(&mut self, inode: u64, target: &str) -> io::Result<u64> {
+        // The target is stored as the contents of the link, which must fit
+        // in one zone.
         let target_bytes = target.len();
-        if target_bytes > consts::MAX_SYMLINK_SIZE {
-            return Err(Error::new(ErrorKind::FileTooLarge, "symlink too large"));
+        if target_bytes >= self.superblock.block_size as usize {
+            return Err(Error::new(ErrorKind::FileTooLarge, "symlink target too long"));
         }
-        if self.get_inode(inode)?.get_blocks().iter().all(|&x| x == 0) {
-            self.truncate(inode, target_bytes as u64)?;
-        }
-        let blocks = self.get_inode(inode)?.get_blocks();
-        if blocks.is_empty() {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "could not create symlink block",
-            ));
-        }
-        self.write_block(blocks[0], target.as_bytes())?;
-        self.get_inode_mut(inode)?.set_size(target_bytes as u64);
+        self.truncate(inode, 0)?;
+        self.write_file(inode, 0, target.as_bytes())?;
         Ok(target_bytes as u64)
     }
 
     fn read_symlink(&mut self, inode: u64) -> io::Result<String> {
-        let mut data: Vec<u8> = vec![];
-        data.resize(consts::MAX_SYMLINK_SIZE, 0);
-        let size = match self.read_file(inode, 0, &mut data) {
-            Ok(x) => x as usize,
-            Err(x) => return Err(x),
-        };
-        Ok(String::from_utf8_lossy(&data[..size]).to_string())
-    }
-
-    fn unlink(&mut self, abs_path: &String) -> io::Result<()> {
-        let split = split_items(self, &abs_path)?;
-        let fname = fname_from_path(abs_path);
-        let dent_inode_num = split.dir_part.inode();
-        let dent_inode = self.get_inode(dent_inode_num)?;
-        let dent_blocks = dent_inode.get_blocks();
-        let mut block_data = Vec::new();
-        block_data.resize(self.get_block_size() as usize, 0);
-        let mut dent_found = false;
-        for i in 0..INDIRECT_ZONE {
-            let zone = dent_blocks[i];
-            if zone == 0 {
-                continue;
-            }
-            self.read_block(zone, &mut block_data)?;
-            for d in (0..self.get_block_size() as usize).step_by(DIR_ENTRY_BYTES as usize) {
-                if let Some(dent) = DirEntry::from_bytes_mut(&mut block_data[d..]) {
-                    if dent.name() == fname {
-                        dent.inode = 0;
-                        self.bcache.insert_write(zone, block_data.clone());
-                        remove_item(self, abs_path)?;
-                        dent_found = true;
-                        break;
-                    }
-                }
-            }
+        let size = self.inode_ref(inode)?.size as usize;
+        let mut data = vec![0u8; usize::min(size, self.superblock.block_size as usize)];
+        let n = self.read_file(inode, 0, &mut data)? as usize;
+        data.truncate(n);
+        // Some writers NUL-terminate the target.
+        if let Some(end) = data.iter().position(|&b| b == 0) {
+            data.truncate(end);
         }
-        if !dent_found {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{}: No such file or directory.", abs_path),
-            ));
-        }
-        // Grabbing the inode borrows it mutably, so we have to drop after we
-        // get the information we need, which is after decrementing the link counter.
-        let (fl_nlinks, fl_inode_num) = {
-            let fl_inode_num = split.file_part.inode();
-            let fl_inode = self.get_inode_mut(fl_inode_num)?;
-            let fl_nlinks = fl_inode.get_nlinks().saturating_sub(1);
-            fl_inode.set_nlinks(fl_nlinks);
-            (fl_nlinks, fl_inode_num)
-        };
-        // If the number of links is not 0, we can't free the inode or blocks.
-        if fl_nlinks > 0 {
-            // Decrease the size of the directory by the size of one directory entry.
-            let dir_entry_size = DIR_ENTRY_BYTES as usize;
-            let inode = self.get_inode_mut(dent_inode_num)?;
-            let size = inode.get_size();
-            inode.set_size(size.saturating_sub(dir_entry_size as u64));
-            // Don't continue below because that frees the inode and blocks, but in here,
-            // the link count is not 0, so it cannot be freed.
-            return Ok(());
-        }
-        // If we get here, number of links is 0, so we can free the inode and all its blocks.
-
-        // Free the blocks by calling truncate.
-        self.truncate(fl_inode_num, 0)?;
-
-        let ftype = {
-            // Clear the inode. We technically don't need to do this, but it makes it obvious
-            // the inode is free.
-            let inode = self.get_inode_mut(fl_inode_num)?;
-            let ftype = inode.get_file_type();
-            inode.set_file_type(FileType::Invalid);
-            inode.set_size(0);
-            inode.set_mode(0);
-            inode.set_atime(0);
-            inode.set_mtime(0);
-            inode.set_ctime(0);
-            // inode.set_blocks(&[0; consts::NUM_ZONE_POINTERS as usize]);
-            ftype
-        };
-
-        {
-            // Decrease the size of the directory by the size of one directory entry.
-            let parent = split.dir_part.inode();
-            let parent_inode = self.get_inode_mut(parent)?;
-            let parent_size = parent_inode.get_size();
-            let new_parent_size = parent_size.saturating_sub(DIR_ENTRY_BYTES as u64);
-            parent_inode.set_size(new_parent_size);
-
-            // If we are removing a directory, we need to decrease the link count of the parent
-            // by 1 to account for the removed directory's ".." entry.
-            if ftype == FileType::Directory {
-                let nlinks = parent_inode.get_nlinks().saturating_sub(1);
-                parent_inode.set_nlinks(nlinks);
-            }
-        }
-
-        // Deallocate the inode by clearing the bitmap.
-        let _ = self.get_superblock_mut().deallocate_inode(fl_inode_num);
-
-        // All done!
-        Ok(())
+        Ok(String::from_utf8_lossy(&data).to_string())
     }
 
-    /// Create a directory entry that links the given inode with the given path.
-    /// The path must be absolute.
-    fn link(&mut self, inode: u64, abs_path: &String) -> io::Result<u64> {
-        create::create_dentry(self, inode, abs_path)
-    }
-
-    /// Create an entry in the parent directory of `abs_path` that links to `inode`.
-    /// The path must be absolute.
-    fn create(&mut self, abs_path: &String, ftype: FileType) -> io::Result<u64> {
-        create::create(self, abs_path, ftype)
-    }
-
-    fn get_inode(&mut self, inode_num: u64) -> io::Result<&'_ dyn InodeOperations> {
-        if inode_num == 0 || inode_num > self.superblock.num_inodes as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Invalid inode number: {}", inode_num),
-            ));
-        }
-        Ok(&self.inodes[(inode_num - 1) as usize])
-    }
-
-    fn get_inode_mut(&mut self, inode_num: u64) -> io::Result<&'_ mut dyn InodeOperations> {
-        if inode_num == 0 || inode_num > self.superblock.num_inodes as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Invalid inode number: {}", inode_num),
-            ));
-        }
-        Ok(&mut self.inodes[(inode_num - 1) as usize])
-    }
-
-    fn get_tree(&self) -> Option<&Tree> {
-        Some(&self.tree)
-    }
-
-    fn get_tree_mut(&mut self) -> Option<&mut Tree> {
-        Some(&mut self.tree)
-    }
-
-    fn get_superblock(&self) -> &dyn SuperblockOperations {
-        self
-    }
-
-    fn get_superblock_mut(&mut self) -> &mut dyn SuperblockOperations {
-        self
-    }
-
-    fn write_to_backing(&mut self) -> io::Result<()> {
+    fn sync(&mut self) -> io::Result<()> {
         self.stream
             .seek(SeekFrom::Start(self.superblock.block_size as u64 * 2))?;
         self.stream.write_all(self.imap.get_map())?;
@@ -927,12 +845,13 @@ impl FileSystem for MinixFileSystem {
             self.superblock.block_size as u64
                 * (2 + self.superblock.imap_blocks as u64 + self.superblock.zmap_blocks as u64),
         ))?;
+        let mut table = Vec::with_capacity(self.inodes.len() * consts::INODE_BYTES as usize);
         self.inodes
             .iter()
-            .try_for_each(|inode| self.stream.write_all(inode.as_bytes()))?;
+            .for_each(|inode| table.extend_from_slice(inode.as_bytes()));
+        self.stream.write_all(&table)?;
         self.write_back_dirty_blocks()?;
-        self.bcache.clean_all();
-        self.bcache.clear();
-        Ok(())
+        self.stream.flush()?;
+        self.stream.sync_data()
     }
 }

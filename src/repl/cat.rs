@@ -3,71 +3,75 @@
 //! © Stephen Marz
 //! 8 June 2026
 use super::{Args, State};
-use crate::{
-    fs::FileType,
-    path::{build_path_deref, get_item},
-};
+use crate::{fs::FileType, vfs::Resolved};
+use std::io::{self, Write};
 
 const BUFFER_SIZE: u64 = 4096;
 const DEFAULT_HEAD_BYTES: u64 = 512;
 const NUM_BYTES_PER_LINE: usize = 16;
+
+/// Resolve `path` (following links) and make sure it is a regular file.
+/// Prints the problem and returns None otherwise. On success, also returns
+/// the file's size.
+pub(super) fn open_regular(state: &mut State, path: &str) -> Option<(Resolved, u64)> {
+    let target = match state.resolve(path, true) {
+        Ok(x) => x,
+        Err(e) => {
+            println!("{}", e);
+            return None;
+        }
+    };
+    match target.ftype {
+        FileType::Regular => {}
+        FileType::Directory => {
+            println!("{}: Is a directory.", target.path);
+            return None;
+        }
+        _ => {
+            println!("{}: Not a regular file.", target.path);
+            return None;
+        }
+    }
+    let size = match state.vfs().inode(target.node) {
+        Ok(i) => i.get_size(),
+        Err(e) => {
+            println!("{}: I/O Error: {}", target.path, e);
+            return None;
+        }
+    };
+    Some((target, size))
+}
+
+/// Copy the first `limit` bytes of a file to stdout.
+fn print_file(state: &mut State, target: &Resolved, limit: u64) -> io::Result<()> {
+    let mut buffer = vec![0u8; u64::min(limit, BUFFER_SIZE) as usize];
+    let mut stdout = io::stdout().lock();
+    let mut offset = 0u64;
+    while offset < limit {
+        let want = u64::min(buffer.len() as u64, limit - offset) as usize;
+        let n = state
+            .vfs()
+            .read_file(target.node, offset, &mut buffer[..want])?;
+        if n == 0 {
+            break;
+        }
+        stdout.write_all(&buffer[..n as usize])?;
+        offset += n;
+    }
+    stdout.flush()
+}
 
 pub(super) fn do_cat(state: &mut State, args: Args) {
     if args.is_empty() {
         println!("Usage: cat <path>");
         return;
     }
-    let fpath = match build_path_deref(state.fs.as_mut(), &state.cwd, args[0]) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("{}", e);
-            return;
-        }
-    };
-    let p = match get_item(state.fs.as_ref(), &fpath) {
-        Ok(p) => p,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    if p.is_dir() {
-        println!("{}: Is a directory.", fpath);
+    let Some((target, size)) = open_regular(state, args[0]) else {
         return;
-    }
-    let inode = match state.fs.get_inode(p.inode()) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}: I/O Error: {}", fpath, e);
-            return;
-        }
     };
-    if inode.get_file_type() != FileType::Regular {
-        println!("{}: Not a regular file.", fpath);
-        return;
-    }
-    let size = inode.get_size();
-    if size == 0 {
-        // Zero size is not an error, just print nothing.
-        return;
-    }
-    let buffer_size = u64::min(size, BUFFER_SIZE);
-    let mut total_bytes_read = 0;
-    let mut buffer = vec![0u8; buffer_size as usize];
-    for _ in (0..size).step_by(buffer_size as usize) {
-        if let Ok(bytes_read) = state.fs.read_file(p.inode(), total_bytes_read, &mut buffer) {
-            String::from_utf8_lossy(&buffer[..bytes_read as usize])
-                .chars()
-                .for_each(|c| print!("{}", c));
-            total_bytes_read += bytes_read;
-        }
-        else {
-            if total_bytes_read > 0 {
-                println!();
-            }
-            println!("{}: I/O Error.", fpath);
-            return;
-        }
+    if let Err(e) = print_file(state, &target, size) {
+        println!();
+        println!("{}: I/O Error: {}", target.path, e);
     }
 }
 
@@ -76,57 +80,20 @@ pub(super) fn do_catsymlink(state: &mut State, args: Args) {
         println!("Usage: catsymlink <path>");
         return;
     }
-    let split_path = args[0]
-        .split('/')
-        .filter(|&s| !s.is_empty())
-        .collect::<Vec<&str>>();
-    if split_path.is_empty() {
-        println!("{}: Invalid path.", args[0]);
-        return;
-    }
-    let path = if split_path.len() > 1 {
-        split_path[..split_path.len() - 1].join("/")
-    }
-    else {
-        ".".to_string()
-    };
-
-    let fpath = match build_path_deref(state.fs.as_mut(), &state.cwd, &path) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("{}", e);
-            return;
-        }
-    };
-    let symlink_path = fpath + split_path[split_path.len() - 1];
-    let p = match get_item(state.fs.as_ref(), &symlink_path) {
-        Ok(p) => p,
+    let target = match state.resolve(args[0], false) {
+        Ok(t) => t,
         Err(e) => {
             println!("{}", e);
             return;
         }
     };
-    if p.is_dir() {
-        println!("{}: Is a directory.", symlink_path);
+    if target.ftype != FileType::Symlink {
+        println!("{}: Not a symbolic link.", target.path);
         return;
     }
-    let inode = match state.fs.get_inode(p.inode()) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}: I/O Error: {}", symlink_path, e);
-            return;
-        }
-    };
-    if inode.get_file_type() != FileType::Symlink {
-        println!("{}: Not a symbolic link.", symlink_path);
-        return;
-    }
-    if let Ok(link_value) = state.fs.read_symlink(p.inode()) {
-        println!("{}", link_value);
-    }
-    else {
-        println!("{}: I/O Error.", symlink_path);
-        return;
+    match state.vfs().read_symlink(target.node) {
+        Ok(link_value) => println!("{}", link_value),
+        Err(e) => println!("{}: I/O Error: {}", target.path, e),
     }
 }
 
@@ -142,12 +109,20 @@ pub(super) fn do_catblock(state: &mut State, args: Args) {
             return;
         }
     };
-    let block_size = state.fs.get_superblock().get_block_size();
-    let mut buffer = vec![0u8; block_size as usize];
-    if let Err(e) = state.fs.read_block(block_num, &mut buffer) {
-        println!("catblock error: {}.", e);
-        return;
-    }
+    // Blocks are read from the file system holding the current directory.
+    let result = state.cwd_mount().and_then(|mount| {
+        let fs = state.vfs().fs(mount)?;
+        let mut buffer = vec![0u8; fs.block_size() as usize];
+        fs.read_block(block_num, &mut buffer)?;
+        Ok(buffer)
+    });
+    let buffer = match result {
+        Ok(b) => b,
+        Err(e) => {
+            println!("catblock error: {}.", e);
+            return;
+        }
+    };
     for i in (0..buffer.len()).step_by(NUM_BYTES_PER_LINE) {
         let line_bytes = &buffer[i..];
         hex_dump_line(i as u64, line_bytes);
@@ -173,63 +148,23 @@ pub(super) fn do_head(state: &mut State, args: Args) {
             (bytes, args[1])
         }
     };
-    let fpath = match build_path_deref(state.fs.as_mut(), &state.cwd, path) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("{}", e);
-            return;
-        }
+    let Some((target, size)) = open_regular(state, path) else {
+        return;
     };
-    let p = match get_item(state.fs.as_ref(), &fpath) {
-        Ok(p) => p,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    if p.is_dir() {
-        println!("{}: Is a directory.", fpath);
+    // If there is no size, just return. It's not an error.
+    let size = u64::min(size, num_bytes);
+    if size == 0 {
         return;
     }
-    let inode = match state.fs.get_inode(p.inode()) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}: I/O Error: {}", fpath, e);
-            return;
-        }
-    };
-    if inode.get_file_type() != FileType::Regular {
-        println!("{}: Not a regular file.", fpath);
+    if let Err(e) = print_file(state, &target, size) {
+        println!();
+        println!("{}: I/O Error: {}", target.path, e);
         return;
-    }
-    let size = match u64::min(inode.get_size(), num_bytes) {
-        // If there is no size, just return. It's not an error.
-        0 => return,
-        x => x,
-    };
-    let buffer_size = u64::min(size, BUFFER_SIZE);
-    let mut total_bytes_read = 0;
-    let mut buffer = vec![0u8; buffer_size as usize];
-    for _ in (0..size).step_by(buffer_size as usize) {
-        if let Ok(bytes_read) = state.fs.read_file(p.inode(), total_bytes_read, &mut buffer) {
-            String::from_utf8_lossy(&buffer[..bytes_read as usize])
-                .chars()
-                .for_each(|c| print!("{}", c));
-            total_bytes_read += bytes_read;
-        }
-        else {
-            if total_bytes_read > 0 {
-                println!();
-            }
-            println!("{}: I/O Error.", fpath);
-            return;
-        }
     }
     println!();
 }
 
 pub(super) fn do_hexdump(state: &mut State, args: Args) {
-    const BUFFER_SIZE: u64 = 4096;
     const MAX_SIZE: u64 = BUFFER_SIZE * 10;
     if args.is_empty() {
         println!("Usage: hexdump [start-finish] <remote path>");
@@ -250,7 +185,7 @@ pub(super) fn do_hexdump(state: &mut State, args: Args) {
             let (start, finish) = start_finish.unwrap();
             match (start.parse::<u64>(), finish.parse::<u64>()) {
                 (Ok(s), Ok(f)) => (s, f, args[1]),
-                (Ok(s), Err(_)) => (s, MAX_SIZE, args[1]),
+                (Ok(s), Err(_)) => (s, s + MAX_SIZE, args[1]),
                 (Err(_), Ok(f)) => (0, f, args[1]),
                 _ => {
                     println!("{}: could not convert start or finish.", args[0]);
@@ -262,55 +197,24 @@ pub(super) fn do_hexdump(state: &mut State, args: Args) {
     else {
         (0, MAX_SIZE, args[0])
     };
-    let remote_path = match build_path_deref(state.fs.as_mut(), &state.cwd, name) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("{}", e);
-            return;
-        }
-    };
-    let p = match get_item(state.fs.as_ref(), &remote_path) {
-        Ok(p) => p,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    if p.is_dir() {
-        println!("{}: Is a directory.", name);
+    let Some((target, file_size)) = open_regular(state, name) else {
         return;
-    }
-    let inode = match state.fs.get_inode(p.inode()) {
-        Ok(inode) => inode,
-        Err(_) => {
-            println!("{}: I/O Error.", name);
-            return;
-        }
     };
-
-    match inode.get_file_type() {
-        FileType::Regular => {}
-        _ => {
-            eprintln!("{}: Not a regular file.", &remote_path);
-            return;
-        }
-    }
-
-    let size = match inode.get_size() {
-        0 => return,
-        x => u64::min(finish.saturating_sub(start), x),
-    };
+    let finish = u64::min(finish, file_size);
+    let size = finish.saturating_sub(start);
     let mut buffer = vec![0u8; NUM_BYTES_PER_LINE];
-    for i in (0..size).step_by(NUM_BYTES_PER_LINE) {
-        let offset = i + start;
-        match state.fs.read_file(p.inode(), offset, &mut buffer) {
+    let mut done = 0u64;
+    while done < size {
+        let offset = start + done;
+        let want = u64::min(NUM_BYTES_PER_LINE as u64, size - done) as usize;
+        match state
+            .vfs()
+            .read_file(target.node, offset, &mut buffer[..want])
+        {
+            Ok(0) => break,
             Ok(num) => {
-                let num = u64::min(num, size - (offset - start));
                 hex_dump_line(offset, &buffer[..num as usize]);
-            }
-            // TODO: This seems like a hack, maybe calculate better above with the sizes and break the loop there instead of relying on this error to break the loop.
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break;
+                done += num;
             }
             Err(e) => {
                 println!("{}", e);
@@ -318,7 +222,7 @@ pub(super) fn do_hexdump(state: &mut State, args: Args) {
             }
         }
     }
-    println!("{:<08x}", size);
+    println!("{:<08x}", start + done);
 }
 
 fn hex_dump_line(line_offset: u64, buffer: &[u8]) {

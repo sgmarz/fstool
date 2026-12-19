@@ -3,14 +3,15 @@
 //! © Stephen Marz
 //! 8 June 2026
 use super::{MzfatFileSystem, consts, entry::Entry, superblock::Superblock};
-use crate::fs::MakeFileSystem;
 use std::{
     fs::File,
     io::{self, Seek, SeekFrom, Write},
 };
 
-impl MakeFileSystem for MzfatFileSystem {
-    fn mkfs(stream: &mut File, size: u64) -> io::Result<()> {
+impl MzfatFileSystem {
+    /// Create a new MzFAT file system (work in progress: only the superblock
+    /// is written).
+    pub fn mkfs(stream: &mut File, size: u64) -> io::Result<()> {
         let sb = {
             let mut s = Superblock::default();
             let blocks: u64 = size / consts::DEFAULT_BLOCK_SIZE;

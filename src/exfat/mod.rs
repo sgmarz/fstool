@@ -13,8 +13,8 @@ mod timestamp;
 
 use crate::{
     bitmap::Bitmap,
-    cache::{BlockCache, Tree},
-    fs::SuperblockOperations,
+    cache::BlockCache,
+    fs::{FileSystem, FsDriver, SuperblockOperations},
 };
 use mbs::MainBootSector;
 use std::{
@@ -26,7 +26,6 @@ pub struct ExfatFileSystem {
     pub mbs: MainBootSector, // Cached Main Boot Sector (MBS)
     pub fat: Vec<u32>,       // Cached exFAT file allocation table
     pub bitmap: Bitmap,
-    pub tree: Tree,
     pub stream: File,
     pub bcache: BlockCache,
 }
@@ -90,20 +89,19 @@ impl ExfatFileSystem {
                 }
                 ret
             };
-            Bitmap::take(map, map_size)
+            Bitmap::take(map, cluster_count)
         };
         Ok(Self {
             mbs,
             fat,
             bitmap,
-            tree: vec![],
             stream,
             bcache,
         })
     }
 }
 
-pub fn check_valid<'a, U: io::Read + io::Seek>(stream: &'a mut U) -> io::Result<bool> {
+pub fn check_valid<U: io::Read + io::Seek>(stream: &mut U) -> io::Result<bool> {
     let mbs = MainBootSector::from_bytes(&{
         let mut buf = [0u8; consts::MAIN_BOOT_SECTOR_SIZE];
         stream.seek(io::SeekFrom::Start(0))?;
@@ -111,4 +109,37 @@ pub fn check_valid<'a, U: io::Read + io::Seek>(stream: &'a mut U) -> io::Result<
         buf
     });
     Ok(mbs.is_valid())
+}
+
+/// The exFAT plug-in (work in progress: mkfs and probing work; browsing does
+/// not yet).
+pub struct ExfatDriver;
+
+/// The registered instance of the exFAT driver.
+pub static DRIVER: ExfatDriver = ExfatDriver;
+
+impl FsDriver for ExfatDriver {
+    fn name(&self) -> &'static str {
+        "exfat"
+    }
+
+    fn description(&self) -> &'static str {
+        "exFAT (work in progress: create only, contents cannot be browsed yet)"
+    }
+
+    fn fs_types(&self) -> &'static [&'static str] {
+        &["exfat"]
+    }
+
+    fn probe(&self, image: &mut File) -> io::Result<bool> {
+        Ok(check_valid(image).unwrap_or(false))
+    }
+
+    fn open(&self, image: File, _writable: bool) -> io::Result<Box<dyn FileSystem>> {
+        Ok(Box::new(ExfatFileSystem::new(image)?))
+    }
+
+    fn mkfs(&self, _fs_type: &str, image: &mut File, size: u64) -> io::Result<()> {
+        ExfatFileSystem::mkfs(image, size)
+    }
 }

@@ -3,7 +3,7 @@
 //! © Stephen Marz
 //! 8 June 2026
 use super::{ExfatFileSystem, consts, mbs::MainBootSector};
-use crate::{align_up, fs::MakeFileSystem};
+use crate::align_up;
 use chrono::Local;
 use std::{
     fs::File,
@@ -81,8 +81,9 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-impl MakeFileSystem for ExfatFileSystem {
-    fn mkfs(stream: &mut File, size: u64) -> io::Result<()> {
+impl ExfatFileSystem {
+    /// Create a new, empty exFAT file system spanning `size` bytes.
+    pub fn mkfs(stream: &mut File, size: u64) -> io::Result<()> {
         if size < consts::MINIMUM_IMAGE_SIZE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

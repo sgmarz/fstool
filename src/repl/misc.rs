@@ -4,15 +4,12 @@
 //! 8 June 2026
 use super::{Args, State};
 use crate::{
-    cache::Item,
     fs::FileType,
-    path::{
-        add_item, build_path_deref, build_path_noderef, find_parent_mut, fname_from_path, get_item,
-    },
     stat,
+    vfs::{Node, Resolved},
 };
 use chrono::Local;
-use std::path::Path;
+use std::io;
 
 pub(super) fn do_uid(state: &mut State, args: Args) {
     if args.is_empty() {
@@ -69,44 +66,99 @@ pub(super) fn do_umask(state: &mut State, args: Args) {
     state.umask = mask_result;
 }
 
-pub(super) fn do_df(state: &mut State, _args: Args) {
-    let sbo = state.fs.get_superblock();
-    let inode_data = sbo.get_num_inodes();
-    let block_data = sbo.get_num_blocks();
-    assert!(inode_data.total() > 0);
-    assert!(block_data.total() > 0);
-    let inode_taken_pct = inode_data.taken as f64 * 100.0 / inode_data.total() as f64;
-    let inode_free_pct = 100.0 - inode_taken_pct;
-    let block_taken_pct = block_data.taken as f64 * 100.0 / block_data.total() as f64;
-    let block_free_pct = 100.0 - block_taken_pct;
-    println!("{} inodes.", inode_data.total());
-    println!("   {} taken ({:.2}%).", inode_data.taken, inode_taken_pct);
-    println!("   {} free ({:.2}%).", inode_data.free, inode_free_pct);
+/// Print usage statistics for one mount.
+fn print_df(state: &mut State, id: usize) {
+    let (source, path, writable) = match state.vfs().mount(id) {
+        Ok(m) => (m.source.display().to_string(), m.path.clone(), m.writable),
+        Err(_) => return,
+    };
+    let (name, stats) = match state.vfs().fs(id) {
+        Ok(fs) => (fs.name().to_string(), fs.stats()),
+        Err(e) => {
+            println!("{}: {}", path, e);
+            return;
+        }
+    };
+    println!(
+        "{} on {} type {} ({})",
+        source,
+        path,
+        name,
+        if writable { "rw" } else { "ro" }
+    );
+    let stats = match stats {
+        Ok(s) => s,
+        Err(e) => {
+            println!("   {}", e);
+            return;
+        }
+    };
+    let pct = |part: u64, total: u64| {
+        if total == 0 {
+            0.0
+        }
+        else {
+            part as f64 * 100.0 / total as f64
+        }
+    };
+    let inode_data = stats.inodes;
+    let block_data = stats.blocks;
+    let bsize = stats.block_size;
+    if inode_data.total() == 0 {
+        println!("No inode table (inodes are created as needed).");
+    }
+    else {
+        println!("{} inodes.", inode_data.total());
+        println!(
+            "   {} taken ({:.2}%).",
+            inode_data.taken,
+            pct(inode_data.taken, inode_data.total())
+        );
+        println!(
+            "   {} free ({:.2}%).",
+            inode_data.free,
+            pct(inode_data.free, inode_data.total())
+        );
+    }
     println!(
         "{} blocks ({} total bytes / {} byte block size).",
         block_data.total(),
-        sbo.get_block_size() * block_data.total(),
-        sbo.get_block_size()
+        bsize * block_data.total(),
+        bsize
     );
     println!(
         "   {} taken ({} bytes) ({:.2}%).",
         block_data.taken,
-        block_data.taken * sbo.get_block_size(),
-        block_taken_pct
+        block_data.taken * bsize,
+        pct(block_data.taken, block_data.total())
     );
     println!(
         "   {} free ({} bytes) ({:.2}%).",
         block_data.free,
-        block_data.free * sbo.get_block_size(),
-        block_free_pct
+        block_data.free * bsize,
+        pct(block_data.free, block_data.total())
     );
 }
 
-pub(super) fn do_chmod(state: &mut State, args: Args) {
-    if !state.write {
-        println!("Filesystem is read-only.");
+pub(super) fn do_df(state: &mut State, args: Args) {
+    if let Some(path) = args.first() {
+        // Only the file system holding the given path.
+        match state.resolve(path, true) {
+            Ok(r) => print_df(state, r.node.mount),
+            Err(e) => println!("{}", e),
+        }
         return;
     }
+    let ids = state.vfs().mount_ids();
+    for (i, id) in ids.into_iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        print_df(state, id);
+    }
+}
+
+pub(super) fn do_chmod(state: &mut State, args: Args) {
     if args.len() < 2 {
         println!("Usage: chmod <mode> <path>");
         println!("  mode: octal (e.g. 755) or");
@@ -116,17 +168,8 @@ pub(super) fn do_chmod(state: &mut State, args: Args) {
     }
 
     // Resolve the target path, following symlinks.
-    let fname = match build_path_deref(state.fs.as_mut(), &state.cwd, args[1]) {
+    let target = match state.resolve(args[1], true) {
         Ok(x) => x,
-        Err(e) => {
-            eprintln!("{}", e);
-            return;
-        }
-    };
-
-    // Look up the in-memory tree item.
-    let item = match get_item(state.fs.as_ref(), &fname) {
-        Ok(i) => i,
         Err(e) => {
             println!("{}", e);
             return;
@@ -135,18 +178,14 @@ pub(super) fn do_chmod(state: &mut State, args: Args) {
 
     // Read the current inode so we can derive the new mode from the old one
     // (needed for symbolic ops like '+' and '-').
-    let (current_mode, is_dir) = match state.fs.get_inode(item.inode()) {
-        Ok(inode) => {
-            (
-                inode.get_mode(),
-                inode.get_file_type() == FileType::Directory,
-            )
-        }
+    let current_mode = match state.vfs().inode(target.node) {
+        Ok(inode) => inode.get_mode(),
         Err(e) => {
             println!("{}", e);
             return;
         }
     };
+    let is_dir = target.ftype == FileType::Directory;
 
     // Parse the mode string (octal or symbolic).
     let new_perm_bits = match stat::parse_symbolic_mode(args[0], current_mode, is_dir) {
@@ -157,23 +196,17 @@ pub(super) fn do_chmod(state: &mut State, args: Args) {
         }
     };
 
-    // Write back: preserve the file-type bits (S_IFMT), replace the lower 12.
-    match state.fs.get_inode_mut(item.inode()) {
-        Ok(inode) => inode.set_mode((current_mode & stat::S_IFMT) | new_perm_bits),
-        Err(e) => {
-            println!("{}", e);
-            return;
+    let now = Local::now().timestamp() as u64;
+    match state.vfs().inode_mut(target.node) {
+        Ok(inode) => {
+            inode.set_mode(new_perm_bits);
+            inode.set_ctime(now);
         }
+        Err(e) => println!("{}", e),
     }
-
-    state.changed();
 }
 
 pub(super) fn do_chown(state: &mut State, args: Args) {
-    if !state.write {
-        println!("Filesystem is read-only.");
-        return;
-    }
     if args.len() < 2 {
         println!("Usage: chown <owner>[:group] <path>");
         return;
@@ -185,12 +218,6 @@ pub(super) fn do_chown(state: &mut State, args: Args) {
         return;
     }
     let owner_str = owner_group[0];
-    let group_str = if owner_group.len() == 2 {
-        Some(owner_group[1])
-    }
-    else {
-        None
-    };
     let owner_result = match owner_str.parse::<u32>() {
         Ok(o) => o,
         Err(_) => {
@@ -198,40 +225,36 @@ pub(super) fn do_chown(state: &mut State, args: Args) {
             return;
         }
     };
-    let fname = match build_path_deref(state.fs.as_mut(), &state.cwd, args[1]) {
+    let group_result = match owner_group.get(1) {
+        None => None,
+        Some(group) => {
+            match group.parse::<u32>() {
+                Ok(g) => Some(g),
+                Err(_) => {
+                    println!("{}: could not convert group to number.", group);
+                    return;
+                }
+            }
+        }
+    };
+    let target = match state.resolve(args[1], true) {
         Ok(x) => x,
         Err(e) => {
-            eprintln!("{}", e);
-            return;
-        }
-    };
-    let item = match get_item(state.fs.as_ref(), &fname) {
-        Ok(i) => i,
-        Err(e) => {
             println!("{}", e);
             return;
         }
     };
-    let inode = match state.fs.get_inode_mut(item.inode()) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    if let Some(group) = group_str {
-        match group.parse::<u32>() {
-            Ok(g) => {
+    let now = Local::now().timestamp() as u64;
+    match state.vfs().inode_mut(target.node) {
+        Ok(inode) => {
+            inode.set_uid(owner_result);
+            if let Some(g) = group_result {
                 inode.set_gid(g);
             }
-            Err(_) => {
-                println!("{}: could not convert group to number.", group);
-                return;
-            }
-        };
+            inode.set_ctime(now);
+        }
+        Err(e) => println!("{}", e),
     }
-    inode.set_uid(owner_result);
-    state.changed();
 }
 
 /// A minimal xorshift64 PRNG.  Not cryptographically secure, but more than
@@ -286,11 +309,51 @@ impl Xorshift64 {
     }
 }
 
-pub(super) fn do_randomb(state: &mut State, args: Args) {
-    if !state.write {
-        println!("Filesystem is read-only.");
-        return;
+/// Find the regular file at `path`, creating it (empty) if it does not
+/// exist.
+pub(super) fn open_or_create_file(state: &mut State, path: &str) -> io::Result<Node> {
+    match state.resolve(path, true) {
+        Ok(r) if r.ftype == FileType::Regular => Ok(r.node),
+        Ok(r) if r.ftype == FileType::Directory => {
+            Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                format!("{}: Is a directory.", r.path),
+            ))
+        }
+        Ok(r) => {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{}: Not a regular file.", r.path),
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let (parent, name) = state.resolve_parent(path)?;
+            let attr = state.attr(state.file_umask());
+            state
+                .vfs()
+                .create(parent.node, &name, FileType::Regular, &attr)
+        }
+        Err(e) => Err(e),
     }
+}
+
+/// Replace the contents of the file at `path` (creating it if needed) with
+/// `data`.
+fn write_whole_file(state: &mut State, path: &str, data: &[u8]) -> io::Result<()> {
+    let node = open_or_create_file(state, path)?;
+    // This grows or shrinks the file, allocating / freeing blocks as needed.
+    state.vfs().truncate(node, data.len() as u64)?;
+    if !data.is_empty() {
+        state.vfs().write_file(node, 0, data)?;
+    }
+    let now = Local::now().timestamp() as u64;
+    let inode = state.vfs().inode_mut(node)?;
+    inode.set_mtime(now);
+    inode.set_ctime(now);
+    Ok(())
+}
+
+pub(super) fn do_randomb(state: &mut State, args: Args) {
     // args[0] = number of bytes
     // args[1] = destination path
     if args.len() < 2 {
@@ -306,137 +369,15 @@ pub(super) fn do_randomb(state: &mut State, args: Args) {
         }
     };
 
-    // Resolve or create the destination file
-    let canonical = match build_path_deref(state.fs.as_mut(), &state.cwd, args[1]) {
-        Ok(path) => {
-            // File already exists — make sure it isn't a directory.
-            match get_item(state.fs.as_ref(), &path) {
-                Ok(item) if item.is_dir() => {
-                    println!("{}: Is a directory.", args[1]);
-                    return;
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    println!("{}", e);
-                    return;
-                }
-            }
-            path
-        }
-        Err(_) => {
-            // File does not exist — create it.
-
-            // Raw absolute path (symlinks not yet resolved).
-            let raw = build_path_noderef(&state.cwd, args[1]);
-            let fname = fname_from_path(&raw).to_string();
-
-            // Canonicalize the parent directory.
-            let parent_raw = Path::new(&raw)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "/".to_string());
-
-            let canonical_parent =
-                match build_path_deref(state.fs.as_mut(), &state.cwd, &parent_raw) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        println!("{}", e);
-                        return;
-                    }
-                };
-
-            // Assemble the canonical absolute path for the new file.
-            let canonical_abs = if canonical_parent == "/" {
-                format!("/{}", fname)
-            }
-            else {
-                format!("{}/{}", canonical_parent.trim_end_matches('/'), fname)
-            };
-
-            // Allocate the inode and write the disk-level dir entry.
-            let new_inode_num = match state.fs.create(&canonical_abs, FileType::Regular) {
-                Ok(i) => i,
-                Err(e) => {
-                    println!("{}", e);
-                    return;
-                }
-            };
-
-            // Set inode metadata (empty for now; write_file sets size).
-            let now = Local::now().timestamp() as u64;
-            let mode = state.file_umask();
-            {
-                let inode = state.fs.get_inode_mut(new_inode_num).unwrap();
-                inode.set_file_type(FileType::Regular);
-                inode.set_mode(mode);
-                inode.set_uid(state.uid);
-                inode.set_gid(state.gid);
-                inode.set_size(0);
-                inode.set_atime(now);
-                inode.set_mtime(now);
-                inode.set_ctime(now);
-                inode.set_nlinks(1);
-            }
-
-            // Insert the new entry into the in-memory directory tree.
-            {
-                let parent_tree = match find_parent_mut(state.fs.as_mut(), &canonical_abs) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        println!("{}", e);
-                        return;
-                    }
-                };
-                parent_tree.push(Item::new(fname, new_inode_num, FileType::Regular));
-            }
-            canonical_abs
-        }
-    };
-
-    // Resolve the inode number for the (now-guaranteed-existing) file
-    let inode_num = match get_item(state.fs.as_ref(), &canonical) {
-        Ok(item) => item.inode(),
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-
-    // This grows or shrinks the file, allocating / freeing blocks as needed.
-    // If byte_count happens to equal the current size, truncate is a no-op.
-    if let Err(e) = state.fs.truncate(inode_num, byte_count) {
+    let mut rng = Xorshift64::from_system_time();
+    let mut buf = vec![0u8; byte_count as usize];
+    rng.fill(&mut buf);
+    if let Err(e) = write_whole_file(state, args[1], &buf) {
         println!("{}", e);
-        return;
     }
-
-    // Generate the full buffer in one allocation so write_file gets a single
-    // contiguous slice and can handle block boundaries internally.
-    if byte_count > 0 {
-        let mut rng = Xorshift64::from_system_time();
-        let mut buf = vec![0u8; byte_count as usize];
-        rng.fill(&mut buf);
-
-        if let Err(e) = state.fs.write_file(inode_num, 0, &buf) {
-            println!("{}", e);
-            return;
-        }
-    }
-
-    // Update timestamps
-    let now = Local::now().timestamp() as u64;
-    if let Ok(inode) = state.fs.get_inode_mut(inode_num) {
-        inode.set_mtime(now);
-        inode.set_ctime(now);
-    }
-
-    state.changed();
 }
 
 pub(super) fn do_randomt(state: &mut State, args: Args) {
-    if !state.write {
-        println!("Filesystem is read-only.");
-        return;
-    }
     // args[0] = number of bytes   args[1] = destination path
     if args.len() < 2 {
         println!("Usage: randtext <size> <remote path>");
@@ -452,144 +393,33 @@ pub(super) fn do_randomt(state: &mut State, args: Args) {
         }
     };
 
-    // Resolve or create the destination file
-    let canonical = match build_path_deref(state.fs.as_mut(), &state.cwd, args[1]) {
-        Ok(path) => {
-            // File already exists — reject directories.
-            match get_item(state.fs.as_ref(), &path) {
-                Ok(item) if item.is_dir() => {
-                    println!("{}: Is a directory.", args[1]);
-                    return;
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    println!("{}", e);
-                    return;
-                }
+    // Generate random printable ASCII text
+    const ALPHABET: &[u8] = b" !\"#$%&'()*+,-./0123456789:;<=>?@\
+          ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`\
+          abcdefghijklmnopqrstuvwxyz{|}~\n";
+
+    let mut rng = Xorshift64::from_system_time();
+    let mut buf = vec![0u8; byte_count as usize];
+
+    let mut i = 0;
+    while i < buf.len() {
+        let rnd = rng.next_u64();
+        for shift in [0u32, 8, 16, 24, 32, 40, 48, 56] {
+            if i >= buf.len() {
+                break;
             }
-            path
+            let b = ((rnd >> shift) & 0xFF) as usize;
+            buf[i] = ALPHABET[b % ALPHABET.len()];
+            i += 1;
         }
-        Err(_) => {
-            // File does not exist — create it (mirrors do_touch).
-            let raw = build_path_noderef(&state.cwd, args[1]);
-            let fname = fname_from_path(&raw).to_string();
+    }
 
-            let parent_raw = Path::new(&raw)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "/".to_string());
-
-            let canonical_parent =
-                match build_path_deref(state.fs.as_mut(), &state.cwd, &parent_raw) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        println!("{}", e);
-                        return;
-                    }
-                };
-
-            let canonical_abs = if canonical_parent == "/" {
-                format!("/{}", fname)
-            }
-            else {
-                format!("{}/{}", canonical_parent.trim_end_matches('/'), fname)
-            };
-
-            let new_inode_num = match state.fs.create(&canonical_abs, FileType::Regular) {
-                Ok(i) => i,
-                Err(e) => {
-                    println!("{}", e);
-                    return;
-                }
-            };
-
-            let now = Local::now().timestamp() as u64;
-            let mode = state.file_umask();
-            {
-                let inode = state.fs.get_inode_mut(new_inode_num).unwrap();
-                inode.set_file_type(FileType::Regular);
-                inode.set_mode(mode);
-                inode.set_uid(state.uid);
-                inode.set_gid(state.gid);
-                inode.set_size(0);
-                inode.set_atime(now);
-                inode.set_mtime(now);
-                inode.set_ctime(now);
-                inode.set_nlinks(1);
-            }
-            {
-                let parent_tree = match find_parent_mut(state.fs.as_mut(), &canonical_abs) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        println!("{}", e);
-                        return;
-                    }
-                };
-                parent_tree.push(Item::new(fname, new_inode_num, FileType::Regular));
-            }
-
-            canonical_abs
-        }
-    };
-
-    // Resolve the inode number
-    let inode_num = match get_item(state.fs.as_ref(), &canonical) {
-        Ok(item) => item.inode(),
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-
-    // Truncate to the requested size
-    if let Err(e) = state.fs.truncate(inode_num, byte_count) {
+    if let Err(e) = write_whole_file(state, args[1], &buf) {
         println!("{}", e);
-        return;
     }
-
-    // Generate random printable ASCII text and write
-    if byte_count > 0 {
-        const ALPHABET: &[u8] = b" !\"#$%&'()*+,-./0123456789:;<=>?@\
-              ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`\
-              abcdefghijklmnopqrstuvwxyz{|}~\n";
-
-        let mut rng = Xorshift64::from_system_time();
-        let mut buf = vec![0u8; byte_count as usize];
-
-        let mut i = 0;
-        while i < buf.len() {
-            let rnd = rng.next_u64();
-            for shift in [0u32, 8, 16, 24, 32, 40, 48, 56] {
-                if i >= buf.len() {
-                    break;
-                }
-                let b = ((rnd >> shift) & 0xFF) as usize;
-                buf[i] = ALPHABET[b % ALPHABET.len()];
-                i += 1;
-            }
-        }
-
-        if let Err(e) = state.fs.write_file(inode_num, 0, &buf) {
-            println!("{}", e);
-            return;
-        }
-    }
-
-    // Update timestamps
-    let now = Local::now().timestamp() as u64;
-    if let Ok(inode) = state.fs.get_inode_mut(inode_num) {
-        inode.set_mtime(now);
-        inode.set_ctime(now);
-    }
-
-    state.changed();
 }
 
 pub(super) fn do_mknod(state: &mut State, args: Args) {
-    if !state.write {
-        println!("Filesystem is read-only.");
-        return;
-    }
     fn mknod_usage() {
         println!("Usage: mknod <name> <type> <major> <minor>");
         println!("  type: b (block device); c (character device); p (pipe/FIFO); s (socket)");
@@ -599,7 +429,7 @@ pub(super) fn do_mknod(state: &mut State, args: Args) {
         return;
     }
 
-    // ── Parse type ────────────────────────────────────────────────────────────
+    // Parse type
     let ftype = match args[1] {
         "b" | "block" => FileType::BlockDevice,
         "c" | "char" => FileType::CharacterDevice,
@@ -614,240 +444,71 @@ pub(super) fn do_mknod(state: &mut State, args: Args) {
         }
     };
 
-    if ftype == FileType::BlockDevice || ftype == FileType::CharacterDevice {
-        if args.len() < 4 {
-            mknod_usage();
-            return;
-        }
+    let is_device = ftype == FileType::BlockDevice || ftype == FileType::CharacterDevice;
+    if is_device && args.len() < 4 {
+        mknod_usage();
+        return;
     }
 
-    // ── Parse major / minor ───────────────────────────────────────────────────
-    let major: u16 = if ftype == FileType::BlockDevice || ftype == FileType::CharacterDevice {
-        match args[2].parse() {
+    // Parse major / minor
+    let (major, minor) = if is_device {
+        let major: u16 = match args[2].parse() {
             Ok(n) => n,
             Err(_) => {
                 println!("{}: invalid major number.", args[2]);
                 return;
             }
-        }
-    }
-    else {
-        0
-    };
-    let minor: u16 = if ftype == FileType::BlockDevice || ftype == FileType::CharacterDevice {
-        match args[3].parse() {
+        };
+        let minor: u16 = match args[3].parse() {
             Ok(n) => n,
             Err(_) => {
                 println!("{}: invalid minor number.", args[3]);
                 return;
             }
-        }
+        };
+        (major, minor)
     }
     else {
-        0
+        (0, 0)
     };
 
-    // ── Resolve or build the canonical destination path ───────────────────────
-    if build_path_deref(state.fs.as_mut(), &state.cwd, args[0]).is_ok() {
+    if state.resolve(args[0], false).is_ok() {
         println!("{}: File exists.", args[0]);
         return;
     }
-
-    let raw = build_path_noderef(&state.cwd, args[0]);
-    let fname = fname_from_path(&raw).to_string();
-
-    let parent_raw = Path::new(&raw)
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "/".to_string());
-
-    let canonical_parent = match build_path_deref(state.fs.as_mut(), &state.cwd, &parent_raw) {
-        Ok(p) => p,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-
-    let canonical_abs = if canonical_parent == "/" {
-        format!("/{}", fname)
-    }
-    else {
-        format!("{}/{}", canonical_parent.trim_end_matches('/'), fname)
-    };
-
-    // Allocate the inode and disk-level directory entry
-    // fs.create dispatches to create_node internally, but always uses major=0,
-    // minor=0.  We patch zone[0] with the real device number immediately after.
-    let new_inode_num = match state.fs.create(&canonical_abs, ftype) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-
-    // Set inode metadata
-    let now = Local::now().timestamp() as u64;
-    {
-        let mode = state.file_umask();
-        let inode = match state.fs.get_inode_mut(new_inode_num) {
-            Ok(i) => i,
-            Err(e) => {
-                println!("{}", e);
-                return;
-            }
-        };
-        inode.set_file_type(ftype);
-        inode.set_mode(mode);
-        inode.set_uid(state.uid);
-        inode.set_gid(state.gid);
-        inode.set_size(0);
-        inode.set_atime(now);
-        inode.set_mtime(now);
-        inode.set_ctime(now);
-        inode.set_nlinks(1);
-        inode.set_node(major, minor);
-    }
-
-    // Insert the new entry into the in-memory directory tree
-    {
-        let parent_tree = match find_parent_mut(state.fs.as_mut(), &canonical_abs) {
-            Ok(t) => t,
-            Err(e) => {
-                println!("{}", e);
-                return;
-            }
-        };
-        parent_tree.push(Item::new(fname, new_inode_num, ftype));
-    }
-
-    state.changed();
-}
-
-fn make_symlink(state: &mut State, target: &str, link: &str) {
-    let link = link.to_string();
-    let fname = fname_from_path(&link).to_string();
-
-    let new_inode_num = match state.fs.create(&link, FileType::Symlink) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    // Set inode metadata.
-    {
-        let now = Local::now().timestamp() as u64;
-        let inode = state.fs.get_inode_mut(new_inode_num).unwrap();
-        inode.set_file_type(FileType::Symlink);
-        // Symlinks typically have 777 permissions; the target's permissions govern access.
-        inode.set_mode(0o777);
-        inode.set_uid(state.uid);
-        inode.set_gid(state.gid);
-        inode.set_size(target.len() as u64);
-        inode.set_atime(now);
-        inode.set_mtime(now);
-        inode.set_ctime(now);
-        inode.set_nlinks(1);
-    }
-
-    // Allocate the block. For symlinks, one block should be enough to hold the target path.
-    let block_num = match state.fs.get_superblock_mut().allocate_block() {
-        Ok(b) => b,
-        Err(e) => {
-            let _ = state.fs.unlink(&link);
-            println!("{}", e);
-            return;
-        }
-    };
-    if let Err(e) = state.fs.write_block(block_num, target.as_bytes()) {
-        let _ = state.fs.unlink(&link);
+    let result = state.resolve_parent(args[0]).and_then(|(parent, name)| {
+        let mut attr = state.attr(state.file_umask());
+        attr.rdev = (major, minor);
+        state.vfs().create(parent.node, &name, ftype, &attr)
+    });
+    if let Err(e) = result {
         println!("{}", e);
-        return;
     }
-    // Update the inode to point to the block.
-    {
-        let inode = state.fs.get_inode_mut(new_inode_num).unwrap();
-        let mut blocks = inode.get_blocks();
-        blocks[0] = block_num;
-        inode.set_blocks(&blocks);
-    }
-
-    // Insert the new entry into the in-memory directory tree.
-    let parent_tree = match find_parent_mut(state.fs.as_mut(), &link) {
-        Ok(t) => t,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    parent_tree.push(Item::new_symlink(fname, new_inode_num, target.to_string()));
 }
 
-fn make_hardlink(state: &mut State, target: &str, link: &str) {
-    let item = match get_item(state.fs.as_ref(), target) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    if item.is_dir() {
-        println!("{}: Cannot hard link to a directory.", target);
-        return;
-    }
-    let inode_num = item.inode();
-    {
-        let inode = match state.fs.get_inode_mut(inode_num) {
-            Ok(i) => i,
-            Err(e) => {
-                println!("{}", e);
-                return;
-            }
-        };
-        let now = Local::now().timestamp() as u64;
-        // Increment the link count on the target inode.
-        let nlinks = inode.get_nlinks();
-        inode.set_nlinks(nlinks + 1);
-        // Update the mtime and ctime on the target inode.
-        inode.set_mtime(now);
-        inode.set_ctime(now);
-    }
-    // Create the link in the file system.
-    match state.fs.link(inode_num, &String::from(link)) {
-        Ok(_) => {}
-        Err(e) => {
-            // Roll back the link count increment on failure.
-            if let Ok(inode) = state.fs.get_inode_mut(inode_num) {
-                let nlinks = inode.get_nlinks();
-                inode.set_nlinks(nlinks - 1);
-            }
-            println!("{}", e);
-            return;
-        }
-    }
+/// Create the symbolic link `link` pointing at `target`.
+fn make_symlink(state: &mut State, target: &str, link: &str) -> io::Result<()> {
+    let (parent, name) = state.resolve_parent(link)?;
+    // Symlinks typically have 777 permissions; the target's permissions
+    // govern access.
+    let attr = state.attr(0o777);
+    state.vfs().symlink(parent.node, &name, target, &attr)?;
+    Ok(())
+}
 
-    // Create the link in the in-memory directory tree.
-    match add_item(state.fs.as_mut(), &link, inode_num) {
-        Ok(()) => (),
-        Err(e) => {
-            // Roll back the link count increment on failure.
-            if let Ok(inode) = state.fs.get_inode_mut(inode_num) {
-                let nlinks = inode.get_nlinks();
-                inode.set_nlinks(nlinks - 1);
-            }
-            println!("{}", e);
-            return;
-        }
+/// Create the hard link `link` to the existing `target`.
+fn make_hardlink(state: &mut State, target: &Resolved, link: &str) -> io::Result<()> {
+    if target.ftype == FileType::Directory {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("{}: Cannot hard link to a directory.", target.path),
+        ));
     }
+    let (parent, name) = state.resolve_parent(link)?;
+    state.vfs().link(parent.node, &name, target.node)
 }
 
 pub(super) fn do_ln(state: &mut State, args: Args) {
-    if !state.write {
-        println!("Filesystem is read-only.");
-        return;
-    }
     let (flag_args, path_args) = args
         .iter()
         .partition::<Vec<&str>, _>(|f| f.starts_with('-'));
@@ -860,186 +521,104 @@ pub(super) fn do_ln(state: &mut State, args: Args) {
     let target = path_args[0];
     let link = path_args[1];
 
-    match build_path_deref(state.fs.as_mut(), &state.cwd, link) {
-        Ok(canonical) => {
-            // File already exists: force it?
-            if !force {
-                println!("{}: File exists.", link);
+    // For a hard link, the target must exist now (a symbolic link as the
+    // target is linked itself, as with GNU ln).
+    let hard_target = if soft {
+        None
+    }
+    else {
+        match state.resolve(target, false) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                println!("{}", e);
                 return;
             }
-            // We want it forced. First, get rid of the old one.
-            let _ = state.fs.unlink(&canonical);
-            if soft {
-                make_symlink(state, target, &canonical);
-            }
-            else {
-                make_hardlink(state, target, &canonical);
-            }
         }
+    };
 
-        Err(_) => {
-            // File does not exist
-            // Step 1 — Build the raw absolute path (symlinks not yet resolved).
-            let raw = build_path_noderef(&state.cwd, link);
-            let fname = fname_from_path(&raw).to_string();
-
-            // Step 2 — Canonicalize the parent directory.
-            //          Path::parent() gives us the directory portion without
-            //          any manual index arithmetic.
-            let parent_raw = Path::new(&raw)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or("/".to_string());
-
-            let canonical_parent =
-                match build_path_deref(state.fs.as_mut(), &state.cwd, &parent_raw) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        println!("{}", e);
-                        return;
-                    }
-                };
-
-            // Step 3 — Assemble the canonical absolute path for the new file.
-            let canonical_abs = if canonical_parent == "/" {
-                format!("/{}", fname)
-            }
-            else {
-                format!("{}/{}", canonical_parent.trim_end_matches('/'), fname)
-            };
-            if soft {
-                make_symlink(state, target, &canonical_abs);
-            }
-            else {
-                make_hardlink(state, target, &canonical_abs);
-            }
+    if let Ok(existing) = state.resolve(link, false) {
+        // File already exists: force it?
+        if !force {
+            println!("{}: File exists.", link);
+            return;
+        }
+        if existing.ftype == FileType::Directory {
+            println!("{}: Is a directory.", existing.path);
+            return;
+        }
+        if let Err(e) = state.vfs().unlink(existing.parent, &existing.name) {
+            println!("{}", e);
+            return;
         }
     }
 
-    state.changed();
+    let result = match hard_target {
+        None => make_symlink(state, target, link),
+        Some(t) => make_hardlink(state, &t, link),
+    };
+    if let Err(e) = result {
+        println!("{}", e);
+    }
 }
 
 pub(super) fn do_touch(state: &mut State, args: Args) {
-    if !state.write {
-        println!("Filesystem is read-only.");
-        return;
-    }
     if args.len() != 1 {
         println!("Usage: touch <file>");
         return;
     }
 
     let now = Local::now().timestamp() as u64;
-
-    match build_path_deref(state.fs.as_mut(), &state.cwd, args[0]) {
-        Ok(canonical) => {
-            // ── File already exists: update timestamps only ────────────────
-            let item = match get_item(state.fs.as_ref(), &canonical) {
-                Ok(i) => i,
-                Err(e) => {
-                    println!("{}", e);
-                    return;
-                }
-            };
-            match state.fs.get_inode_mut(item.inode()) {
-                Ok(inode) => {
-                    inode.set_atime(now);
-                    inode.set_mtime(now);
-                    // ctime changes whenever metadata changes (POSIX).
-                    inode.set_ctime(now);
-                }
-                Err(e) => {
-                    println!("{}", e);
-                    return;
-                }
-            }
-        }
-
-        Err(_) => {
-            // ── File does not exist: create an empty regular file ──────────
-
-            // Step 1 — Build the raw absolute path (symlinks not yet resolved).
-            let raw = build_path_noderef(&state.cwd, args[0]);
-            let fname = fname_from_path(&raw).to_string();
-
-            // Step 2 — Canonicalize the parent directory.
-            //          Path::parent() gives us the directory portion without
-            //          any manual index arithmetic.
-            let parent_raw = Path::new(&raw)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or("/".to_string());
-
-            let canonical_parent =
-                match build_path_deref(state.fs.as_mut(), &state.cwd, &parent_raw) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        println!("{}", e);
-                        return;
-                    }
-                };
-
-            // Step 3 — Assemble the canonical absolute path for the new file.
-            let canonical_abs = if canonical_parent == "/" {
-                format!("/{}", fname)
-            }
-            else {
-                format!("{}/{}", canonical_parent.trim_end_matches('/'), fname)
-            };
-
-            // Step 4 — Allocate the inode and write the disk-level dir entry.
-            let new_inode_num = match state.fs.create(&canonical_abs, FileType::Regular) {
-                Ok(i) => i,
-                Err(e) => {
-                    println!("{}", e);
-                    return;
-                }
-            };
-
-            // Step 5 — Set inode metadata.
-            let mode = state.file_umask();
-            {
-                let inode = state.fs.get_inode_mut(new_inode_num).unwrap();
-                inode.set_file_type(FileType::Regular);
-                inode.set_mode(mode);
-                inode.set_uid(state.uid);
-                inode.set_gid(state.gid);
-                inode.set_size(0);
+    let result = match state.resolve(args[0], true) {
+        // File already exists: update timestamps only.
+        Ok(existing) => {
+            state.vfs().inode_mut(existing.node).map(|inode| {
                 inode.set_atime(now);
                 inode.set_mtime(now);
+                // ctime changes whenever metadata changes (POSIX).
                 inode.set_ctime(now);
-                inode.set_nlinks(1);
-            }
-
-            // Step 6 — Insert the new entry into the in-memory directory tree.
-            //
-            // The block scope ensures the mutable borrow of state.fs ends
-            // before state.changed() uses it.
-            {
-                let parent_tree = match find_parent_mut(state.fs.as_mut(), &canonical_abs) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        println!("{}", e);
-                        return;
-                    }
-                };
-                parent_tree.push(Item::new_file(fname, new_inode_num));
-            }
+            })
         }
+        // File does not exist: create an empty regular file.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            open_or_create_file(state, args[0]).map(|_| ())
+        }
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        println!("{}", e);
     }
-
-    state.changed();
 }
 
-pub(super) fn do_remount_ro(state: &mut State, _args: Args) {
-    if !state.write {
-        println!("Filesystem is already read-only.");
+pub(super) fn do_remount_ro(state: &mut State, args: Args) {
+    // The mount holding the given path, or the current directory.
+    let path = args.first().copied().unwrap_or(".");
+    let id = match state.resolve(path, true) {
+        Ok(r) => r.node.mount,
+        Err(e) => {
+            println!("{}", e);
+            return;
+        }
+    };
+    let (mount_path, writable, dirty) = match state.vfs().mount(id) {
+        Ok(m) => (m.path.clone(), m.writable, m.dirty),
+        Err(e) => {
+            println!("{}", e);
+            return;
+        }
+    };
+    if !writable {
+        println!("{}: already read-only.", mount_path);
         return;
     }
-    if state.changes {
-        println!("Cannot remount read-only: there are unsaved changes.");
+    if dirty {
+        println!(
+            "{}: cannot remount read-only: there are unsaved changes.",
+            mount_path
+        );
         return;
     }
-    state.write = false;
-    println!("Filesystem remounted read-only.");
+    match state.vfs().set_writable(id, false) {
+        Ok(()) => println!("{}: remounted read-only.", mount_path),
+        Err(e) => println!("{}", e),
+    }
 }

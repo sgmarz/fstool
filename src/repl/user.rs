@@ -13,31 +13,36 @@ pub fn repl(rl_editor: &mut Editor<State, FileHistory>) {
     'mainloop: loop {
         if !prompt(rl_editor) || !rl_editor.helper().unwrap().is_running() {
             let state = rl_editor.helper_mut().unwrap();
-            if state.changes && state.write {
-                let mut input = String::new();
-                loop {
-                    input.clear();
-                    print!("Changes were made, save (y/n)? ");
-                    io::stdout().flush().unwrap();
-                    if io::stdin().read_line(&mut input).is_err()
-                        || (input.trim().to_lowercase() != "y"
-                            && input.trim().to_lowercase() != "n")
-                    {
-                        eprintln!("Please enter 'y' or 'n'.");
-                    }
-                    else if input.trim().to_lowercase() == "y"
-                        && let Err(r) = state.fs.write_to_backing()
-                    {
-                        eprintln!("Failed to write changes back to disk: {}", r);
-                    }
-                    else {
+            if state.vfs().dirty_mounts().is_empty() {
+                // No changes, just exit.
+                break;
+            }
+            let mut input = String::new();
+            loop {
+                input.clear();
+                print!("Changes were made, save (y/n)? ");
+                io::stdout().flush().unwrap();
+                // End of input (or an error) means nobody can answer, so
+                // leave without saving rather than asking forever.
+                match io::stdin().read_line(&mut input) {
+                    Ok(0) | Err(_) => {
+                        println!();
+                        println!("No answer; changes were not saved.");
                         break 'mainloop;
                     }
+                    Ok(_) => {}
                 }
-            }
-            else {
-                // No changes or read-only, just exit.
-                break;
+                match input.trim().to_lowercase().as_str() {
+                    "y" => {
+                        if super::xfer::save_all(state, true) {
+                            break 'mainloop;
+                        }
+                        // Saving failed; ask again so the user can choose to
+                        // discard.
+                    }
+                    "n" => break 'mainloop,
+                    _ => eprintln!("Please enter 'y' or 'n'."),
+                }
             }
         }
         println!();

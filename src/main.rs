@@ -4,68 +4,70 @@
 //! 8 June 2026
 use crate::{
     args::parse_size_string,
-    fs::MakeFileSystem,
-    repl::{prompt_overwrite, run, state::State},
+    repl::{prompt_overwrite, state::State},
     source::{SOURCE_SEARCH_PATHS, run_source},
+    vfs::Vfs,
 };
-use args::{Args, FsType};
+use args::Args;
 use clap::Parser;
-use std::{fs::File, io, path::Path, process::ExitCode};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
-pub type MkfsFunction = fn(&mut File, u64) -> io::Result<()>;
+/// The file system created by `--create` when `--fs-type` is not given.
+const DEFAULT_FS_TYPE: &str = "minix";
 
 /// # Main function for fstool.
 fn main() -> ExitCode {
     // Use clap to parse command line arguments.
     let args = Args::parse();
 
+    if args.list_types {
+        list_types();
+        return ExitCode::SUCCESS;
+    }
+    // Clap guarantees a filename unless --list-types was given.
+    let Some(filename) = args.filename.clone() else {
+        return ExitCode::FAILURE;
+    };
+
     // Create is a one and go option. So, we return out of create_fs, which is a helper.
     if args.create {
-        return create_fs(&args);
+        return create_fs(&args, &filename);
     }
     if args.umask > 0o777 {
         eprintln!("Umask must be a valid octal number between 000 and 777.");
         return ExitCode::FAILURE;
     }
-    // For the interactive shell, we need to read from stdin, so we lock it and create a buffer for reading lines.
-    let fl = match File::options()
-        .read(true)
-        .write(!args.no_write)
-        .truncate(false)
-        .open(&args.filename)
-    {
-        Ok(file) => file,
-        Err(e) => {
-            eprintln!("{}: {}", args.filename.display(), e);
-            return ExitCode::FAILURE;
-        }
-    };
-    let fs = match get_fs(fl) {
+    let fs = match registry::open_image(&filename, !args.no_write, args.fs_type.as_deref()) {
         Ok(fs) => fs,
         Err(e) => {
-            eprintln!("{}: {}", args.filename.display(), e);
+            eprintln!("{}: {}", filename.display(), e);
             return ExitCode::FAILURE;
         }
     };
-    print!("{}: opened {}, ", args.filename.display(), fs.name());
-    if !args.no_write {
-        println!("read/write.");
+    if !args.no_write && !fs.is_writable() {
+        eprintln!(
+            "{}: the {} driver cannot write to this image; opening it read-only.",
+            filename.display(),
+            fs.name()
+        );
     }
-    else {
-        println!("read-only.");
-    }
+    let fs_name = fs.name().to_string();
+    let vfs = Vfs::new(fs, filename.clone(), !args.no_write);
+    let writable = vfs.mount(0).map(|m| m.writable).unwrap_or(false);
+    println!(
+        "{}: opened {}, {}.",
+        filename.display(),
+        fs_name,
+        if writable { "read/write" } else { "read-only" }
+    );
 
     // If we get here, let's get the REPL started.
-    let mut rl_editor = State::new(
-        args.filename,
-        !args.no_write,
-        args.no_color,
-        args.uid,
-        args.gid,
-        args.umask,
-        fs,
-    )
-    .expect("unable to read file");
+    let mut rl_editor = State::new(filename, args.no_color, args.uid, args.gid, args.umask, vfs)
+        .expect("unable to read file");
 
     // If the user specifies the source command, run them through the run command.
     // CLAP will ensure the no-source switch conflicts with the source switch.
@@ -74,11 +76,8 @@ fn main() -> ExitCode {
             eprintln!("{}: source file does not exist.", source.display());
             return ExitCode::FAILURE;
         }
-        match run_source(source, rl_editor.helper_mut().unwrap()) {
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("{}: {}", source.display(), e);
-            }
+        if let Err(e) = run_source(source, rl_editor.helper_mut().unwrap()) {
+            eprintln!("{}: {}", source.display(), e);
         }
     }
     // Only try to find the source if the no-source switch was NOT specified.
@@ -86,12 +85,9 @@ fn main() -> ExitCode {
         let editor = rl_editor.helper_mut().unwrap();
         for source in SOURCE_SEARCH_PATHS.iter() {
             let source_path = Path::new(source);
-            match run_source(source_path, editor) {
-                Ok(_) => {
-                    println!("Sourced '{}'.", source_path.display());
-                    break;
-                }
-                _ => {}
+            if run_source(source_path, editor).is_ok() {
+                println!("Sourced '{}'.", source_path.display());
+                break;
             }
         }
     }
@@ -99,48 +95,26 @@ fn main() -> ExitCode {
     repl::repl(&mut rl_editor);
     ExitCode::SUCCESS
 }
-/// ### Get the file system that is on the image.
-///
-/// #### Arguments
-///
-/// * `stream` - the File stream of the image.
-///
-/// #### Returns
-///
-/// * Ok(Box<dyn FileSystem>) on success, which is the FileSystem trait.
-/// * Err(kind) on failure.
-fn get_fs(mut stream: File) -> io::Result<Box<dyn fs::FileSystem>> {
-    // Basically, look at each file system type until one checks valid.
-    if let Ok(true) = crate::minix::check_valid(&mut stream) {
-        return Ok(Box::new(crate::minix::MinixFileSystem::new(stream)?));
-    }
 
-    if let Ok(true) = crate::exfat::check_valid(&mut stream) {
-        return Ok(Box::new(crate::exfat::ExfatFileSystem::new(stream)?));
-    }
-
-    // If none of the supported file systems checks valid, then we don't
-    // have a suitable way to drive the image, or the image doesn't have
-    // a file system on it.
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        "no suitable filesystem found",
-    ))
-}
-
-/// ### Find a way to format a new file system.
-///
-/// This function takes the file system type and returns the MkfsFunction pointer.
-fn get_mkfs(fs_type: &FsType) -> MkfsFunction {
-    match fs_type {
-        &FsType::Minix => crate::minix::MinixFileSystem::mkfs,
-        &FsType::Ext2 => crate::ext2::Ext2FileSystem::mkfs,
-        &FsType::Exfat => crate::exfat::ExfatFileSystem::mkfs,
-        &FsType::Mzfat => crate::mzfat::MzfatFileSystem::mkfs,
+/// Print every registered file system driver.
+fn list_types() {
+    println!("Supported file systems:");
+    for driver in registry::DRIVERS {
+        println!(
+            "  {:<6} {:<32} {}",
+            driver.name(),
+            driver.fs_types().join(", "),
+            driver.description()
+        );
     }
 }
 
-fn create_fs(args: &Args) -> ExitCode {
+fn create_fs(args: &Args, filename: &PathBuf) -> ExitCode {
+    let fs_type = args.fs_type.as_deref().unwrap_or(DEFAULT_FS_TYPE);
+    let Some(driver) = registry::find(fs_type) else {
+        eprintln!("{}", registry::unknown_type(fs_type));
+        return ExitCode::FAILURE;
+    };
     let file_size = match parse_size_string(&args.size) {
         Ok(x) => x,
         Err(e) => {
@@ -155,26 +129,28 @@ fn create_fs(args: &Args) -> ExitCode {
         .read(true)
         .create(false)
         .truncate(false)
-        .open(&args.filename)
+        .open(filename)
         .is_ok()
-        && !prompt_overwrite(args.filename.to_str().unwrap())
+        && !prompt_overwrite(&filename.to_string_lossy())
     {
         return ExitCode::SUCCESS;
     }
-    let mut fl = File::options()
-        .read(false)
+    let result = File::options()
+        .read(true)
         .write(true)
         .create(true)
         .truncate(true)
-        .open(&args.filename)
-        .expect("Failed to create file");
-    fl.set_len(file_size).expect("Failed to set file size");
-    let mkfs_fn = get_mkfs(&args.fs_type);
-    if let Err(r) = mkfs_fn(&mut fl, file_size) {
+        .open(filename)
+        .and_then(|mut fl| {
+            fl.set_len(file_size)?;
+            driver.mkfs(fs_type, &mut fl, file_size)?;
+            fl.sync_all()
+        });
+    if let Err(r) = result {
         eprintln!("Failed to create filesystem: {}", r);
         // If we get here, we are the ones that created the file, so it's safe
         // to remove it if there is an error.
-        let _ = std::fs::remove_file(&args.filename);
+        let _ = std::fs::remove_file(filename);
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -191,13 +167,17 @@ mod args;
 mod bitmap;
 mod cache;
 mod exfat;
-mod ext2;
+mod ext;
+mod fat;
 mod filetype;
 mod fs;
+mod image;
 mod minix;
 mod mzfat;
 mod path;
+mod registry;
 mod repl;
 mod source;
 mod stat;
 mod terminal;
+mod vfs;

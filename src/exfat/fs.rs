@@ -1,16 +1,43 @@
 //! ExFAT File System Implementation
 //!
+//! Work in progress: the boot sector, FAT, and allocation bitmap are loaded,
+//! and raw clusters can be read, but directories and files are not
+//! implemented yet. Those operations return an `Unsupported` error.
+//!
 //! © Stephen Marz
 //! 8 June 2026
 use super::ExfatFileSystem;
-use crate::cache::Tree;
 use crate::filetype::FileType;
-use crate::fs::{FileSystem, InodeOperations, SuperblockOperations};
+use crate::fs::{
+    DirEntry, FileSystem, FsStats, InodeOperations, NewAttr, SuperblockOperations, unsupported,
+};
 use std::io::{self, Read, Seek, SeekFrom};
+
+const NOT_YET: &str = "exFAT: this operation is not implemented yet";
 
 impl FileSystem for ExfatFileSystem {
     fn name(&self) -> &str {
-        "exFAT"
+        "exfat"
+    }
+
+    fn is_writable(&self) -> bool {
+        false
+    }
+
+    fn root_inode(&self) -> u64 {
+        self.mbs.root_directory_cluster as u64
+    }
+
+    fn stats(&mut self) -> io::Result<FsStats> {
+        Ok(FsStats {
+            block_size: self.mbs.get_block_size(),
+            blocks: self.mbs.get_num_blocks(),
+            inodes: self.mbs.get_num_inodes(),
+        })
+    }
+
+    fn block_size(&self) -> u64 {
+        self.mbs.get_block_size()
     }
 
     /// ### Read a Cluster
@@ -32,92 +59,60 @@ impl FileSystem for ExfatFileSystem {
         Ok(())
     }
 
-    fn write_block(&mut self, cluster_num: u64, data: &[u8]) -> io::Result<()> {
-        let size = usize::min(self.mbs.get_block_size() as usize, data.len());
-        if !self.bcache.insert_write(cluster_num, data[..size].to_vec()) {
-            return Err(io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                "block cache insert failed",
-            ));
-        }
-        Ok(())
-    }
-
     fn get_inode(&mut self, _inode_num: u64) -> io::Result<&dyn InodeOperations> {
-        todo!();
+        unsupported(NOT_YET)
     }
 
     fn get_inode_mut(&mut self, _inode_num: u64) -> io::Result<&mut dyn InodeOperations> {
-        todo!();
+        unsupported(NOT_YET)
     }
 
-    fn create(&mut self, abs_path: &String, ftype: FileType) -> io::Result<u64> {
+    fn read_dir(&mut self, _dir: u64) -> io::Result<Vec<DirEntry>> {
+        unsupported(NOT_YET)
+    }
+
+    fn create(&mut self, _dir: u64, _name: &str, ftype: FileType, _attr: &NewAttr)
+    -> io::Result<u64> {
         match ftype {
-            FileType::Directory | FileType::Regular => {}
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::Other,
-                    "Unsupported file type",
-                ));
-            }
+            FileType::Directory | FileType::Regular => unsupported(NOT_YET),
+            _ => unsupported("exFAT only supports regular files and directories"),
         }
-        todo!();
     }
 
-    fn link(&mut self, _parent_inode: u64, _abs_path: &String) -> io::Result<u64> {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            "ExFAT does not support hard links",
-        ))
+    fn link(&mut self, _dir: u64, _name: &str, _ino: u64) -> io::Result<()> {
+        unsupported("exFAT does not support hard links")
     }
 
-    fn read_symlink(&mut self, inode: u64) -> io::Result<String> {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            "ExFAT does not support symlinks",
-        ))
+    fn unlink(&mut self, _dir: u64, _name: &str) -> io::Result<()> {
+        unsupported(NOT_YET)
     }
 
-    fn write_symlink(&mut self, _inode: u64, _target: &String) -> io::Result<u64> {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            "ExFAT does not support symlinks",
-        ))
+    fn rename(&mut self, _sd: u64, _sn: &str, _dd: u64, _dn: &str) -> io::Result<()> {
+        unsupported(NOT_YET)
     }
 
-    fn read_file(&mut self, inode: u64, offset: u64, buffer: &mut [u8]) -> io::Result<u64> {
-        todo!();
+    fn read_file(&mut self, _inode: u64, _offset: u64, _buffer: &mut [u8]) -> io::Result<u64> {
+        unsupported(NOT_YET)
     }
 
-    fn write_file(&mut self, inode: u64, offset: u64, buffer: &[u8]) -> io::Result<u64> {
-        todo!();
+    fn write_file(&mut self, _inode: u64, _offset: u64, _buffer: &[u8]) -> io::Result<u64> {
+        unsupported(NOT_YET)
     }
 
-    fn truncate(&mut self, inode: u64, size: u64) -> io::Result<u64> {
-        todo!();
+    fn truncate(&mut self, _inode: u64, _size: u64) -> io::Result<u64> {
+        unsupported(NOT_YET)
     }
 
-    fn unlink(&mut self, abs_path: &String) -> io::Result<()> {
-        todo!();
+    fn read_symlink(&mut self, _inode: u64) -> io::Result<String> {
+        unsupported("exFAT does not support symlinks")
     }
 
-    fn write_to_backing(&mut self) -> io::Result<()> {
-        todo!();
+    fn write_symlink(&mut self, _inode: u64, _target: &str) -> io::Result<u64> {
+        unsupported("exFAT does not support symlinks")
     }
 
-    fn get_superblock(&self) -> &dyn SuperblockOperations {
-        &self.mbs
-    }
-
-    fn get_superblock_mut(&mut self) -> &mut dyn SuperblockOperations {
-        &mut self.mbs
-    }
-
-    fn get_tree(&self) -> Option<&Tree> {
-        todo!();
-    }
-
-    fn get_tree_mut(&mut self) -> Option<&mut Tree> {
-        todo!();
+    fn sync(&mut self) -> io::Result<()> {
+        // Nothing can be modified yet, so there is nothing to write.
+        Ok(())
     }
 }

@@ -6,12 +6,12 @@ use super::{Args, state::State};
 use crate::{
     filetype::FileType,
     fs::InodeOperations,
-    path::{build_path_deref, get_item},
+    path::join_path,
     stat::{make_combined_list, unix_to_human},
+    vfs::Node,
 };
 
-fn print_inode(inode: &dyn InodeOperations, dent_size: u64) {
-    assert!(dent_size > 0);
+fn print_inode(inode: &dyn InodeOperations, entries: Option<usize>) {
     println!("File type: {}", inode.get_file_type().to_string());
     println!(
         "Mode     : {:03o} ({})",
@@ -20,11 +20,10 @@ fn print_inode(inode: &dyn InodeOperations, dent_size: u64) {
     );
     match inode.get_file_type() {
         FileType::Directory => {
-            println!(
-                "Size     : {} bytes ({} entries)",
-                inode.get_size(),
-                inode.get_size() / dent_size
-            );
+            match entries {
+                Some(n) => println!("Size     : {} bytes ({} entries)", inode.get_size(), n),
+                None => println!("Size     : {} bytes", inode.get_size()),
+            }
         }
         FileType::BlockDevice | FileType::CharacterDevice | FileType::Fifo | FileType::Socket => {}
         _ => {
@@ -60,9 +59,7 @@ fn print_inode(inode: &dyn InodeOperations, dent_size: u64) {
     );
     match inode.get_file_type() {
         FileType::BlockDevice | FileType::CharacterDevice => {
-            let bl = inode.get_blocks();
-            let major = bl[0] >> 8;
-            let minor = bl[0] & 0xFF;
+            let (major, minor) = inode.get_node();
             println!("Maj/Min  : {}/{}", major, minor);
         }
         FileType::Fifo | FileType::Socket => {}
@@ -72,28 +69,49 @@ fn print_inode(inode: &dyn InodeOperations, dent_size: u64) {
     }
 }
 
+/// Print everything known about `node`.
+fn stat_node(state: &mut State, node: Node) {
+    // Count directory entries (including "." and "..") before borrowing the
+    // inode.
+    let entries = match state.vfs().ftype(node) {
+        Ok(FileType::Directory) => state.vfs().read_dir(node).ok().map(|l| l.len() + 2),
+        _ => None,
+    };
+    let fs_line = match state.vfs().mount(node.mount) {
+        Ok(m) => format!("{} on {} ({})", m.fs.name(), m.path, m.source.display()),
+        Err(_) => String::new(),
+    };
+    match state.vfs().inode(node) {
+        Ok(inode) => {
+            println!("Inode    : {}", node.ino);
+            println!("File sys : {}", fs_line);
+            print_inode(inode, entries);
+        }
+        Err(e) => println!("{}", e),
+    }
+}
+
 pub(super) fn do_istat(state: &mut State, args: Args) {
     if args.len() != 1 {
         println!("Usage: istat <number>");
         return;
     }
-    // TODO: We probably should just remove this. dent size is going to change.
-    let dent_size = 64;
-    let num_result = args[0].parse::<u64>();
-    if num_result.is_err() {
-        println!("{}: could not convert to number.", &args[0]);
-        return;
-    }
-    let num = num_result.unwrap();
-    match state.fs.get_inode(num) {
-        Ok(inode) => {
-            println!("Inode    : {}", num);
-            print_inode(inode, dent_size);
+    let ino = match args[0].parse::<u64>() {
+        Ok(n) => n,
+        Err(_) => {
+            println!("{}: could not convert to number.", &args[0]);
+            return;
         }
+    };
+    // Inode numbers are relative to the file system of the current directory.
+    let mount = match state.cwd_mount() {
+        Ok(m) => m,
         Err(e) => {
-            eprintln!("istat: {}", e);
+            println!("istat: {}", e);
+            return;
         }
-    }
+    };
+    stat_node(state, Node { mount, ino });
 }
 
 pub(super) fn do_stat(state: &mut State, args: Args) {
@@ -101,31 +119,9 @@ pub(super) fn do_stat(state: &mut State, args: Args) {
         println!("Usage: stat <path>");
         return;
     }
-    // TODO: We probably should just remove this. dent size is going to change.
-    let dent_size = 64;
-    let abs_path = match build_path_deref(state.fs.as_mut(), &state.cwd, args[0]) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("{}", e);
-            return;
-        }
-    };
-    let inum = match get_item(state.fs.as_ref(), &abs_path) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    match state.fs.get_inode(inum.inode()) {
-        Ok(i) => {
-            println!("Inode    : {}", inum.inode());
-            print_inode(i, dent_size);
-        }
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
+    match state.resolve(args[0], true) {
+        Ok(target) => stat_node(state, target.node),
+        Err(e) => println!("{}", e),
     }
 }
 
@@ -152,40 +148,6 @@ fn format_size(bytes: u64, human: bool) -> String {
     format!("{}B", bytes)
 }
 
-/// Retrieve `(FileType, size_in_bytes)` for the root directory.
-///
-/// `get_item(fs, "/")` always fails because `split_path("/")` yields an empty
-/// vec.  The root inode number is recovered instead from the "." entry that
-/// every Minix3 directory carries in its tree.
-fn root_stat(state: &mut State) -> Option<(FileType, u64)> {
-    let inode_num = state
-        .fs
-        .get_tree()?
-        .iter()
-        .find(|it| it.name() == ".")?
-        .inode();
-    let inode = state.fs.get_inode(inode_num).ok()?;
-    Some((inode.get_file_type(), inode.get_size()))
-}
-
-/// Collect the names of all direct children of the root directory,
-/// excluding "." and "..".
-///
-/// Same motivation as `root_stat`: `get_item(fs, "/")` cannot be used for
-/// root so we read the tree directly.
-fn root_children(state: &State) -> Vec<String> {
-    state
-        .fs
-        .get_tree()
-        .map(|tree| {
-            tree.iter()
-                .filter(|it| it.name() != "." && it.name() != "..")
-                .map(|it| it.name().to_string())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 struct DuOpts {
     human_readable: bool, // -h : human-readable sizes
     // -P is stored but the implementation always treats symlinks as opaque
@@ -199,61 +161,37 @@ struct DuOpts {
     threshold: u64,           // -tN: skip entries smaller than N bytes
 }
 
-/// Walk `path` depth-first, accumulate disk usage, and append
+/// Walk `node` depth-first, accumulate disk usage, and append
 /// `(display_path, total_bytes)` entries to `output` in **post-order**
 /// (deepest children appear before their parents).
 ///
-/// Returns the total bytes consumed by `path` and everything beneath it.
+/// Symbolic links are never followed (equivalent to `-P`), which also
+/// prevents loops. Mounted file systems are included, as with GNU du.
+///
+/// Returns the total bytes consumed by `node` and everything beneath it.
 fn du_item(
     state: &mut State,
+    node: Node,
     path: &str,
     depth: usize,
     opts: &DuOpts,
     output: &mut Vec<(String, u64)>,
 ) -> u64 {
-    let blk = state.fs.get_superblock().get_block_size() as u64;
-
-    // ── Stat this entry ───────────────────────────────────────────────────────
-    //
-    // Root ("/") is special: get_item(fs, "/") always errors because
-    // split_path("/") returns an empty vec.  Every other path goes through
-    // the normal get_item → get_inode route.
-    let (ftype, file_size) = if path == "/" {
-        match root_stat(state) {
-            Some(s) => s,
-            None => {
-                eprintln!("du: /: I/O error");
-                return 0;
-            }
-        }
-    }
-    else {
-        let item = match get_item(state.fs.as_ref(), path) {
-            Ok(i) => i,
-            Err(e) => {
-                eprintln!("du: {}: {}", path, e);
-                return 0;
-            }
-        };
-        match state.fs.get_inode(item.inode()) {
-            Ok(inode) => (inode.get_file_type(), inode.get_size()),
-            Err(e) => {
-                eprintln!("du: {}: {}", path, e);
-                return 0;
-            }
+    let blk = match state.vfs().fs(node.mount) {
+        Ok(fs) => u64::max(fs.block_size(), 1),
+        Err(_) => 1,
+    };
+    let (ftype, file_size) = match state.vfs().inode(node) {
+        Ok(inode) => (inode.get_file_type(), inode.get_size()),
+        Err(e) => {
+            eprintln!("du: {}: {}", path, e);
+            return 0;
         }
     };
 
     // Round file_size up to the next block boundary.
-    let own_size = if file_size == 0 {
-        0
-    }
-    else {
-        (file_size + blk - 1) / blk * blk
-    };
+    let own_size = file_size.div_ceil(blk) * blk;
 
-    // ── Non-directory ─────────────────────────────────────────────────────────
-    // Symlinks are never followed (prevents loops; equivalent to -P behaviour).
     // Regular files, devices, FIFOs, etc. contribute to their parent's total
     // but are only printed when they are the direct target (depth == 0).
     if ftype != FileType::Directory {
@@ -263,46 +201,20 @@ fn du_item(
         return own_size;
     }
 
-    // ── Directory: collect child names ────────────────────────────────────────
-    //
-    // Children are collected into an owned Vec<String> so the shared borrow
-    // of state.fs ends before the recursive calls below need it.
-    //
-    // Root is again special: its "." entry doesn't yield a subtree through
-    // get_item, so we read state.fs.get_tree() directly.
-    let child_names: Vec<String> = if path == "/" {
-        root_children(state)
-    }
-    else {
-        let item = match get_item(state.fs.as_ref(), path) {
-            Ok(i) => i,
-            Err(_) => return own_size,
-        };
-        item.next()
-            .map(|tree| {
-                tree.iter()
-                    .filter(|it| it.name() != "." && it.name() != "..")
-                    .map(|it| it.name().to_string())
-                    .collect()
-            })
-            .unwrap_or_default()
-        // Shared borrow of state.fs ends here.
+    let children = match state.vfs().read_dir(node) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("du: {}: {}", path, e);
+            return own_size;
+        }
     };
 
-    // ── Recurse into children (pre-order traversal, post-order output) ────────
     let mut total = own_size;
-    for child in &child_names {
-        let child_path = if path == "/" {
-            format!("/{}", child)
-        }
-        else {
-            format!("{}/{}", path.trim_end_matches('/'), child)
-        };
-        total += du_item(state, &child_path, depth + 1, opts, output);
+    for child in children {
+        let child_path = join_path(path, &child.name);
+        total += du_item(state, child.node, &child_path, depth + 1, opts, output);
     }
 
-    // ── Decide whether to emit a line for this directory ──────────────────────
-    //
     // Depth rules (mirroring GNU du):
     //   -s            → only depth 0 (the argument itself); equivalent to -d0
     //   -dN           → depths 0 through N inclusive
@@ -369,36 +281,26 @@ pub(super) fn do_du(state: &mut State, args: Args) {
 
     // Resolve target paths
     // If no paths were given, default to the current working directory.
-    let targets: Vec<String> = if paths.is_empty() {
-        let cwd = if state.cwd.is_empty() {
-            "/".to_string()
-        }
-        else {
-            format!("/{}", state.cwd.join("/"))
-        };
-        vec![cwd]
-    }
-    else {
-        paths
-            .iter()
-            .filter_map(|p| {
-                match build_path_deref(state.fs.as_mut(), &state.cwd, p) {
-                    Ok(canonical) => Some(canonical),
-                    Err(e) => {
-                        println!("du: {}: {}", p, e);
-                        None
-                    }
+    let paths = if paths.is_empty() { vec!["."] } else { paths };
+    let targets: Vec<(String, Node)> = paths
+        .iter()
+        .filter_map(|p| {
+            match state.resolve(p, true) {
+                Ok(r) => Some((r.path, r.node)),
+                Err(e) => {
+                    println!("du: {}: {}", p, e);
+                    None
                 }
-            })
-            .collect()
-    };
+            }
+        })
+        .collect();
 
     // Run du on each target
     let mut grand_bytes: u64 = 0;
 
-    for target in &targets {
+    for (path, node) in &targets {
         let mut output: Vec<(String, u64)> = Vec::new();
-        let total = du_item(state, target, 0, &opts, &mut output);
+        let total = du_item(state, *node, path, 0, &opts, &mut output);
         grand_bytes += total;
 
         // Output is already in post-order (children before parents).

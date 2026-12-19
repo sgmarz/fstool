@@ -18,6 +18,7 @@ mod dir;
 mod help;
 mod ls;
 mod misc;
+mod mount;
 mod rm;
 mod shell;
 mod stat;

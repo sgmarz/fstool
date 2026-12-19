@@ -6,8 +6,6 @@
 //! © Stephen Marz
 //! 8 June 2026
 use crate::{
-    filetype::FileType,
-    path::{build_path_deref, get_item},
     repl::{Args, State},
     source::run_source,
 };
@@ -107,38 +105,11 @@ pub(super) fn do_exec(state: &mut State, args: Args) {
     let command_str = args[1];
     let command_args = &args[2..];
 
-    let fpath = match build_path_deref(state.fs.as_mut(), &state.cwd, path) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("{}", e);
-            return;
-        }
-    };
-    let p = match get_item(state.fs.as_ref(), &fpath) {
-        Ok(p) => p,
-        Err(e) => {
-            println!("{}", e);
-            return;
-        }
-    };
-    if p.is_dir() {
-        println!("{}: Is a directory.", fpath);
+    let Some((target, size)) = super::cat::open_regular(state, path) else {
         return;
-    }
-    let inode = match state.fs.get_inode(p.inode()) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{}: I/O Error: {}", fpath, e);
-            return;
-        }
     };
-    if inode.get_file_type() != FileType::Regular {
-        println!("{}: Not a regular file.", fpath);
-        return;
-    }
-    let size = inode.get_size();
     if size == 0 {
-        println!("{}: File is empty.", fpath);
+        println!("{}: File is empty.", target.path);
         return;
     }
 
@@ -166,7 +137,13 @@ pub(super) fn do_exec(state: &mut State, args: Args) {
         }
     };
     for _ in (0..size).step_by(buffer_size as usize) {
-        if let Ok(bytes_read) = state.fs.read_file(p.inode(), total_bytes_read, &mut buffer) {
+        if let Ok(bytes_read) = state
+            .vfs()
+            .read_file(target.node, total_bytes_read, &mut buffer)
+        {
+            if bytes_read == 0 {
+                break;
+            }
             match pipe_w.write_all(&buffer[..bytes_read as usize]) {
                 Ok(_) => {}
                 Err(e) => {

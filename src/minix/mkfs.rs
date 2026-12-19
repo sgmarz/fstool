@@ -7,7 +7,7 @@ use super::consts::{
     SUPERBLOCK_PADDING,
 };
 use super::{DirEntry, Inode, MinixFileSystem, Superblock};
-use crate::{fs::MakeFileSystem, stat::S_IFDIR};
+use crate::stat::S_IFDIR;
 use std::{
     fs, io,
     io::Seek,
@@ -21,12 +21,13 @@ use std::{
 // overlap them.
 const MINIMUM_SIZE: u64 = 32 << 20;
 
-impl MakeFileSystem for MinixFileSystem {
-    fn mkfs(stream: &mut fs::File, size: u64) -> io::Result<()> {
+impl MinixFileSystem {
+    /// Create a new, empty Minix 3 file system spanning `size` bytes.
+    pub fn mkfs(stream: &mut fs::File, size: u64) -> io::Result<()> {
         if size < MINIMUM_SIZE {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "specified size is too small",
+                "specified size is too small (the minimum for minix is 32M)",
             ));
         }
         make_filesystem(stream, size)

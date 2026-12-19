@@ -3,7 +3,7 @@
 //! © Stephen Marz
 //! 8 June 2026
 use super::COMMAND_TABLE;
-use crate::cache::Tree;
+use crate::fs::FileType;
 use crate::repl::State;
 use rustyline::{
     Helper, completion::Completer, highlight::Highlighter, hint::Hinter, validate::Validator,
@@ -36,16 +36,12 @@ impl Completer for State {
         pos: usize,
         _ctx: &rustyline::Context<'_>,
     ) -> rustyline::Result<(usize, Vec<Self::Candidate>)> {
-        if line[..pos].contains(' ') {
-            // TODO: Make this command specific.
-            let cwd = self.cwd.clone();
-            if let Some(tree) = self.fs.get_tree() {
-                return complete(tree, cwd, line, pos);
-            }
-            return Ok((pos, Vec::new()));
-        }
         let start = line[..pos].rfind(' ').map_or(0, |i| i + 1);
         let prefix = &line[start..pos];
+        if line[..pos].contains(' ') {
+            // TODO: Make this command specific.
+            return Ok((start, self.complete_path(prefix)));
+        }
         let candidates = COMMAND_TABLE
             .iter()
             .filter(|cmd| cmd.name.starts_with(prefix))
@@ -55,57 +51,37 @@ impl Completer for State {
     }
 }
 
-fn complete(
-    tree: &Tree,
-    cwd: Vec<String>,
-    line: &str,
-    pos: usize,
-) -> rustyline::Result<(usize, Vec<String>)> {
-    let start = line[..pos].rfind(' ').map_or(0, |i| i + 1);
-    let prefix = &line[start..pos];
-    let mut path = if !prefix.starts_with('/') {
-        cwd.iter().map(|x| x.as_str()).collect::<Vec<&str>>()
+impl State {
+    /// Complete a (possibly partial) path on the image. Directories get a
+    /// trailing slash so completion can continue into them.
+    fn complete_path(&self, prefix: &str) -> Vec<String> {
+        // The completer only has a shared reference; skip completion rather
+        // than panic if the file systems are somehow already borrowed.
+        let Ok(mut vfs) = self.vfs.try_borrow_mut() else {
+            return vec![];
+        };
+        let (dir_part, file_part) = match prefix.rfind('/') {
+            Some(i) => (&prefix[..=i], &prefix[i + 1..]),
+            None => ("", prefix),
+        };
+        let dir = if dir_part.is_empty() { "." } else { dir_part };
+        let Ok(resolved) = vfs.resolve(&self.cwd, dir, true) else {
+            return vec![];
+        };
+        let Ok(entries) = vfs.read_dir(resolved.node) else {
+            return vec![];
+        };
+        let mut out: Vec<String> = entries
+            .into_iter()
+            .filter(|e| e.name.starts_with(file_part))
+            // Hidden files only when asked for.
+            .filter(|e| !e.name.starts_with('.') || file_part.starts_with('.'))
+            .map(|e| {
+                let slash = if e.ftype == FileType::Directory { "/" } else { "" };
+                format!("{}{}{}", dir_part, e.name, slash)
+            })
+            .collect();
+        out.sort();
+        out
     }
-    else {
-        vec![]
-    };
-    path.append(
-        &mut prefix
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>(),
-    );
-    let mut at = tree;
-    let end = if path.is_empty() {
-        ""
-    }
-    else {
-        path[path.len() - 1]
-    };
-    let mut spath = String::new();
-
-    path.iter().for_each(|component| {
-        if let Some(next) = at.iter().find(|item| item.name() == component) {
-            if !next.name().eq(".") && !next.name().eq("..") && next.is_dir() {
-                if let Some(t) = next.next() {
-                    spath += "/";
-                    spath += next.name();
-                    at = t;
-                }
-                else {
-                    eprintln!("Error in sub-tree: {}.", next.name());
-                }
-            }
-        }
-    });
-
-    let mut ret = vec![];
-    at.iter().for_each(|component| {
-        if (component.name() != "." && component.name() != "..")
-            && (end.is_empty() || spath.ends_with(end) || component.name().starts_with(end))
-        {
-            ret.push(spath.clone() + "/" + &component.clone_name());
-        }
-    });
-    Ok((start, ret))
 }

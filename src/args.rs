@@ -4,14 +4,19 @@
 //! 8 June 2026
 use std::path::PathBuf;
 
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 /// File system tool for creating and interacting with file systems.
 pub struct Args {
     /// The filename of a filesystem image.
-    pub filename: PathBuf,
+    #[arg(required_unless_present = "list_types")]
+    pub filename: Option<PathBuf>,
+
+    /// List the supported file system types and exit.
+    #[arg(short, long, default_value_t = false)]
+    pub list_types: bool,
 
     /// Create a new filesystem on the specified file.
     #[arg(short, long, default_value_t = false)]
@@ -25,9 +30,10 @@ pub struct Args {
     #[arg(long, default_value_t = false, conflicts_with = "source")]
     pub no_source: bool,
 
-    /// Filesystem to create.
-    #[arg(short, long, value_enum, default_value_t = FsType::Minix)]
-    pub fs_type: FsType,
+    /// File system type: the type to create (default: minix), or to force
+    /// when opening instead of detecting it. See --list-types.
+    #[arg(short, long, value_name = "TYPE")]
+    pub fs_type: Option<String>,
 
     /// Open the file in read-only mode.
     #[arg(short = 'r', long = "read-only", default_value_t = false)]
@@ -56,14 +62,6 @@ pub struct Args {
 
 fn parse_octal(s: &str) -> Result<u16, String> {
     u16::from_str_radix(s, 8).map_err(|e| format!("Invalid octal number: {}", e))
-}
-
-#[derive(ValueEnum, Clone, Debug)]
-pub enum FsType {
-    Minix,
-    Ext2,
-    Exfat,
-    Mzfat,
 }
 
 /// ### Parse a size string to support suffixes.

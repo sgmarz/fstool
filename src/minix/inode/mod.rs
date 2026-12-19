@@ -6,7 +6,7 @@ use crate::minix::consts::NUM_ZONE_POINTERS;
 
 pub mod support;
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, Default)]
 #[repr(C)]
 pub struct Inode {
     pub mode: u16,

@@ -41,7 +41,7 @@ pub const COMMAND_TABLE: &[Command] = &[
     ),
     Command::new(
         "catblock",
-        "Print the contents of a block.",
+        "Print a block of the file system holding the current directory.",
         "<block number>",
         super::cat::do_catblock,
     ),
@@ -152,8 +152,8 @@ pub const COMMAND_TABLE: &[Command] = &[
     ),
     Command::new(
         "df",
-        "Get free/taken inodes and blocks.",
-        "",
+        "Get free/taken inodes and blocks of every mounted file system.",
+        "[path]",
         super::misc::do_df,
     ),
     Command::new(
@@ -170,13 +170,13 @@ pub const COMMAND_TABLE: &[Command] = &[
     ),
     Command::new(
         "istat",
-        "Get information about an inode by number.",
+        "Get information about an inode (of the current directory's file system) by number.",
         "<number>",
         super::stat::do_istat,
     ),
     Command::new(
         "save",
-        "Save the current state of the filesystem to the image file.",
+        "Save the changes of every mounted file system to its image file.",
         "",
         super::xfer::do_save,
     ),
@@ -224,8 +224,20 @@ pub const COMMAND_TABLE: &[Command] = &[
     ),
     Command::new(
         "remount-ro",
-        "Remount the filesystem read-only.",
-        "",
+        "Remount the file system holding a path (default: current directory) read-only.",
+        "[path]",
         super::misc::do_remount_ro,
+    ),
+    Command::new(
+        "mount",
+        "Mount a file system image on a directory, or list mounts.",
+        "[-r] [-t <type>] <image file> <directory>\n         - with no arguments, lists the mounted file systems",
+        super::mount::do_mount,
+    ),
+    Command::new(
+        "umount",
+        "Unmount a file system image.",
+        "[-s | -d] <mount point | image file>\n         - -s saves and -d discards unsaved changes without asking",
+        super::mount::do_umount,
     ),
 ];

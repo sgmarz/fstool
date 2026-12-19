@@ -2,17 +2,23 @@
 //!
 //! © Stephen Marz
 //! 8 June 2026
-use crate::fs::FileSystem;
+use crate::{
+    fs::NewAttr,
+    vfs::{Resolved, Vfs},
+};
+use chrono::Local;
 use rustyline::{Editor, history::FileHistory};
-use std::{collections::HashMap, io, path::PathBuf};
+use std::{cell::RefCell, collections::HashMap, io, path::PathBuf};
 
 pub struct State {
     pub run: bool,
-    pub write: bool,
     pub cwd: Vec<String>,
+    /// The image mounted at `/`, shown in the prompt.
     pub filename: PathBuf,
-    pub fs: Box<dyn FileSystem>,
-    pub changes: bool,
+    /// The mounted file systems. This is in a RefCell only because the tab
+    /// completer gets a shared reference to the state; commands use
+    /// [`State::vfs`].
+    pub vfs: RefCell<Vfs>,
     pub no_color: bool,
     pub uid: u32,
     pub gid: u32,
@@ -23,22 +29,19 @@ pub struct State {
 impl State {
     pub fn new(
         filename: PathBuf,
-        write: bool,
         no_color: bool,
         uid: u32,
         gid: u32,
         umask: u16,
-        fs: Box<dyn FileSystem>,
+        vfs: Vfs,
     ) -> io::Result<Editor<State, FileHistory>> {
         let mut rl_editor: Editor<State, FileHistory> =
             Editor::new().expect("unable to create readline editor");
         rl_editor.set_helper(Some(State {
             run: true,
-            write,
             cwd: vec![],
             filename,
-            fs,
-            changes: false,
+            vfs: RefCell::new(vfs),
             no_color,
             uid,
             gid,
@@ -48,12 +51,38 @@ impl State {
         Ok(rl_editor)
     }
 
-    pub fn changed(&mut self) {
-        self.changes = true;
+    /// The mounted file systems.
+    pub fn vfs(&mut self) -> &mut Vfs {
+        self.vfs.get_mut()
     }
 
-    pub fn reset_changed(&mut self) {
-        self.changes = false;
+    /// Resolve `path` relative to the current directory. See
+    /// [`Vfs::resolve`].
+    pub fn resolve(&mut self, path: &str, follow_last: bool) -> io::Result<Resolved> {
+        self.vfs.get_mut().resolve(&self.cwd, path, follow_last)
+    }
+
+    /// Resolve the directory that would hold a new file at `path`, returning
+    /// it and the new file's name.
+    pub fn resolve_parent(&mut self, path: &str) -> io::Result<(Resolved, String)> {
+        self.vfs.get_mut().resolve_parent(&self.cwd, path)
+    }
+
+    /// The mount that holds the current directory.
+    pub fn cwd_mount(&mut self) -> io::Result<usize> {
+        Ok(self.resolve(".", true)?.node.mount)
+    }
+
+    /// Attributes for a new node with the given permission bits, owned by the
+    /// current uid/gid and stamped with the current time.
+    pub fn attr(&self, mode: u16) -> NewAttr {
+        NewAttr {
+            mode,
+            uid: self.uid,
+            gid: self.gid,
+            time: Local::now().timestamp() as u64,
+            rdev: (0, 0),
+        }
     }
 
     pub fn stop(&mut self) {

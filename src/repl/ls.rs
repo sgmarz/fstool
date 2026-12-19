@@ -4,118 +4,78 @@
 //! 8 June 2026
 use super::{Args, State};
 use crate::{
-    fs::{FileSystem, FileType},
-    path::build_path_deref,
+    fs::FileType,
     stat::make_combined_list,
     terminal,
+    vfs::{Node, Vfs},
 };
 
 const MAX_LINE_SIZE: usize = 25;
 const COLUMN_SPACING: usize = 3;
 
-fn run_ls(fs: &mut dyn FileSystem, parsed_path: &String, do_long: bool, all: bool, color: bool) {
-    let mut tree = &{
-        if let Some(old) = fs.get_tree() {
-            old.clone()
-        }
-        else {
-            println!("{}: I/O Error.", parsed_path);
-            return;
+/// Format one line of `ls -l` output for `node`.
+fn long_line(vfs: &mut Vfs, name: &str, node: Node, color: bool) -> Option<(String, FileType)> {
+    let symlink_target = match vfs.ftype(node) {
+        Ok(FileType::Symlink) => vfs.read_symlink(node).ok(),
+        _ => None,
+    };
+    let inode = match vfs.inode(node) {
+        Ok(i) => i,
+        Err(e) => {
+            println!("{}: {}", name, e);
+            return None;
         }
     };
-    let path = parsed_path
-        .split('/')
-        .filter(|&x| !x.is_empty())
-        .collect::<Vec<&str>>();
-    // Find the parent
-    if path.len() > 0 {
-        for dir in path {
-            if let Some(p) = tree.iter().find(|it| it.name().eq(dir)) {
-                if !p.is_dir() {
-                    println!("{}: Not a directory.", p.name());
-                    return;
-                }
-                tree = p.next().unwrap();
-            }
+    let ftype = inode.get_file_type();
+    let size_field = match ftype {
+        FileType::CharacterDevice | FileType::BlockDevice => {
+            let (major, minor) = inode.get_node();
+            format!("{:<2},{:>2}", major, minor)
         }
+        _ => format!("{}", inode.get_size()),
+    };
+    let mut line = format!(
+        "{}  {:<5}  {:<4}  {:<4}  {:<9}  {:>5}  {}",
+        make_combined_list(inode),
+        inode.get_nlinks(),
+        inode.get_uid(),
+        inode.get_gid(),
+        size_field,
+        node.ino,
+        mk_string(name, ftype, color)
+    );
+    if let Some(target) = symlink_target {
+        line += &format!(" -> {}", target);
     }
+    Some((line, ftype))
+}
+
+fn run_ls(vfs: &mut Vfs, entries: Vec<(String, Node)>, do_long: bool, color: bool) {
     if do_long {
         let mut list: Vec<(String, String, FileType)> = vec![];
         println!("Access      Links  UID   GID   Bytes      Inode  Name");
         println!("~~~~~~~~~~  ~~~~~  ~~~   ~~~   ~~~~~      ~~~~~  ~~~~");
-        for item in tree {
-            if !all && item.name().starts_with(".") {
-                continue;
+        for (name, node) in entries {
+            if let Some((line, ftype)) = long_line(vfs, &name, node, color) {
+                list.push((name, line, ftype));
             }
-            let inode_num = item.inode();
-            let inode = fs.get_inode(inode_num).unwrap();
-            let combined = make_combined_list(inode);
-            let colored_name = mk_string(item.name(), inode.get_file_type(), color);
-            let size_field = match inode.get_file_type() {
-                FileType::CharacterDevice | FileType::BlockDevice => {
-                    let (major, minor) = inode.get_node();
-                    format!("{:<2},{:>2}", major, minor)
-                }
-                _ => {
-                    format!("{}", inode.get_size())
-                }
-            };
-            let s = if item.is_symlink() {
-                format!(
-                    "{}  {:<5}  {:<4}  {:<4}  {:<9}  {:>5}  {} -> {}",
-                    combined,
-                    inode.get_nlinks(),
-                    inode.get_uid(),
-                    inode.get_gid(),
-                    size_field,
-                    inode_num,
-                    colored_name,
-                    item.symlink_target().unwrap()
-                )
-            }
-            else {
-                format!(
-                    "{}  {:<5}  {:<4}  {:<4}  {:<9}  {:>5}  {}",
-                    combined,
-                    inode.get_nlinks(),
-                    inode.get_uid(),
-                    inode.get_gid(),
-                    size_field,
-                    inode_num,
-                    colored_name
-                )
-            };
-            list.push((item.name().clone(), s, inode.get_file_type()));
         }
         list.sort_by(|(nx, _, lx), (ny, _, ly)| {
-            let lxu = lx.sort_order();
-            let lyu = ly.sort_order();
-            if lxu == lyu {
-                nx.cmp(ny)
-            }
-            else {
-                lxu.cmp(&lyu)
-            }
+            lx.sort_order().cmp(&ly.sort_order()).then_with(|| nx.cmp(ny))
         });
         list.iter().for_each(|(_, out, _)| println!("{}", out));
     }
     else {
         // Not long
-        let mut list: Vec<(String, FileType)> = vec![];
-        tree.iter().for_each(|item| {
-            if !all && item.name().starts_with(".") {
-                return;
-            }
-            let inode = fs.get_inode(item.inode()).unwrap();
-            list.push((item.name().clone(), inode.get_file_type()));
-        });
+        let mut list: Vec<(String, FileType)> = entries
+            .into_iter()
+            .map(|(name, node)| {
+                let ftype = vfs.ftype(node).unwrap_or(FileType::Invalid);
+                (name, ftype)
+            })
+            .collect();
         list.sort_by(|(nx, lx), (ny, ly)| {
-            let lxu = lx.sort_order();
-            let lyu = ly.sort_order();
-            match lxu.cmp(&lyu) {
-                std::cmp::Ordering::Equal => nx.cmp(ny),
-                x => x,
-            }
+            lx.sort_order().cmp(&ly.sort_order()).then_with(|| nx.cmp(ny))
         });
         let mut cols: Vec<usize> = vec![];
         let mut line_size = 0;
@@ -131,7 +91,7 @@ fn run_ls(fs: &mut dyn FileSystem, parsed_path: &String, do_long: bool, all: boo
         });
         list.iter().enumerate().for_each(|(i, (name, item_type))| {
             let x = i % cols.len();
-            let padding = usize::max(cols[x] - name.len(), 0) + COLUMN_SPACING;
+            let padding = cols[x].saturating_sub(name.len()) + COLUMN_SPACING;
             let colored_name = mk_string(name, *item_type, color);
             print!("{}", colored_name);
             if x == cols.len() - 1 {
@@ -156,20 +116,41 @@ pub(super) fn do_ls(state: &mut State, args: Args) {
     let all = flag_args.iter().any(|f: &&str| f.contains('a'));
     let color = !state.no_color && !flag_args.iter().any(|f: &&str| f.contains('c'));
 
-    // If the path is empty, use the current directory. Otherwise, build the path and run ls on it.
-    if path_args.is_empty() {
-        run_ls(state.fs.as_mut(), &state.cwd.join("/"), long, all, color);
-    }
-    else {
-        let built_path = match build_path_deref(state.fs.as_mut(), &state.cwd, &path_args[0]) {
-            Ok(x) => x,
+    // With no path, list the current directory.
+    let path = path_args.first().copied().unwrap_or(".");
+    let target = match state.resolve(path, true) {
+        Ok(x) => x,
+        Err(e) => {
+            println!("{}", e);
+            return;
+        }
+    };
+    let entries: Vec<(String, Node)> = if target.ftype == FileType::Directory {
+        let listing = match state.vfs().read_dir(target.node) {
+            Ok(l) => l,
             Err(e) => {
-                println!("{}", e);
+                println!("{}: {}", target.path, e);
                 return;
             }
         };
-        run_ls(state.fs.as_mut(), &built_path, long, all, color);
+        let mut entries = Vec::with_capacity(listing.len() + 2);
+        if all {
+            entries.push((".".to_string(), target.node));
+            entries.push(("..".to_string(), target.parent));
+        }
+        entries.extend(
+            listing
+                .into_iter()
+                .filter(|e| all || !e.name.starts_with('.'))
+                .map(|e| (e.name, e.node)),
+        );
+        entries
     }
+    else {
+        // Listing a single file shows just that file.
+        vec![(path.to_string(), target.node)]
+    };
+    run_ls(state.vfs(), entries, long, color);
 }
 
 pub fn mk_string(s: &str, file_type: FileType, color: bool) -> String {

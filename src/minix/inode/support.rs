@@ -20,6 +20,10 @@ impl Inode {
         self.mode & S_IFMT == stat::S_IFLNK
     }
 
+    pub fn is_regular(&self) -> bool {
+        self.mode & S_IFMT == stat::S_IFREG
+    }
+
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         unsafe { from_raw_parts((self as *const Inode) as *const u8, INODE_BYTES as usize) }
