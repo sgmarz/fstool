@@ -178,8 +178,7 @@ pub trait FileSystem {
     /// also creates `.` and `..` (when the file system has them) and fixes
     /// the link counts. Fails with [`io::ErrorKind::AlreadyExists`] if the
     /// name is taken. Returns the new inode number.
-    fn create(&mut self, dir: u64, name: &str, ftype: FileType, attr: &NewAttr)
-    -> io::Result<u64>;
+    fn create(&mut self, dir: u64, name: &str, ftype: FileType, attr: &NewAttr) -> io::Result<u64>;
 
     /// Create a symbolic link `name` in `dir` pointing at `target`.
     fn symlink(&mut self, dir: u64, name: &str, target: &str, attr: &NewAttr) -> io::Result<u64> {
@@ -203,8 +202,13 @@ pub trait FileSystem {
     /// Move `src_dir/src_name` to `dst_dir/dst_name`. The destination must
     /// not exist. Moving a directory updates its `..` entry and the parents'
     /// link counts.
-    fn rename(&mut self, src_dir: u64, src_name: &str, dst_dir: u64, dst_name: &str)
-    -> io::Result<()>;
+    fn rename(
+        &mut self,
+        src_dir: u64,
+        src_name: &str,
+        dst_dir: u64,
+        dst_name: &str,
+    ) -> io::Result<()>;
 
     // File data
 
@@ -251,6 +255,9 @@ pub trait FsDriver: Sync {
     /// has already been resized to `size` and filled with zeros.
     fn mkfs(&self, fs_type: &str, image: &mut File, size: u64) -> io::Result<()> {
         let _ = (image, size);
-        unsupported(&format!("{}: creating file systems is not supported", fs_type))
+        unsupported(&format!(
+            "{}: creating file systems is not supported",
+            fs_type
+        ))
     }
 }

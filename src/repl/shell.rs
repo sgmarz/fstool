@@ -60,12 +60,10 @@ pub(super) fn do_shell(_state: &mut State, args: Args) {
                 println!("{}: {}", cmd, x);
             }
         }
-        Err(x) => {
-            match x.kind() {
-                std::io::ErrorKind::NotFound => println!("{}: command not found", cmd),
-                _ => println!("{}: {}", cmd, x),
-            }
-        }
+        Err(x) => match x.kind() {
+            std::io::ErrorKind::NotFound => println!("{}: command not found", cmd),
+            _ => println!("{}: {}", cmd, x),
+        },
     }
 }
 
@@ -79,8 +77,7 @@ pub(super) fn do_echo(_state: &mut State, args: Args) {
         .join(" ");
     let nl = if flags.any(|f| f.contains("n")) {
         ""
-    }
-    else {
+    } else {
         "\n"
     };
     print!("{output}{nl}");
@@ -152,8 +149,7 @@ pub(super) fn do_exec(state: &mut State, args: Args) {
                 }
             }
             total_bytes_read += bytes_read;
-        }
-        else {
+        } else {
             break;
         }
     }

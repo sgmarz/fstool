@@ -71,8 +71,13 @@ impl FileSystem for ExfatFileSystem {
         unsupported(NOT_YET)
     }
 
-    fn create(&mut self, _dir: u64, _name: &str, ftype: FileType, _attr: &NewAttr)
-    -> io::Result<u64> {
+    fn create(
+        &mut self,
+        _dir: u64,
+        _name: &str,
+        ftype: FileType,
+        _attr: &NewAttr,
+    ) -> io::Result<u64> {
         match ftype {
             FileType::Directory | FileType::Regular => unsupported(NOT_YET),
             _ => unsupported("exFAT only supports regular files and directories"),

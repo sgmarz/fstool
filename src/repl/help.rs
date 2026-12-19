@@ -10,8 +10,7 @@ pub(super) fn do_help(_state: &mut State, args: Args) {
         for cmd in COMMAND_TABLE {
             println!("  {:<10} - {}", cmd.name, cmd.description);
         }
-    }
-    else {
+    } else {
         println!("Commands starting with '{}':", args[0]);
         let mut found = 0;
         for cmd in COMMAND_TABLE {

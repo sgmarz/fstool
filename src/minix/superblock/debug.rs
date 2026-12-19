@@ -26,8 +26,7 @@ impl std::fmt::Debug for Superblock {
                     self.magic,
                     if self.is_valid() {
                         GREEN_CHECKMARK
-                    }
-                    else {
+                    } else {
                         RED_CROSS
                     }
                 ),

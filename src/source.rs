@@ -55,8 +55,7 @@ pub fn run_source(source: &Path, state: &mut State) -> io::Result<()> {
     // tells the user and continues.
     let source = if source.is_absolute() {
         source.to_path_buf()
-    }
-    else {
+    } else {
         // If the path is not absolute, we assume it's relative to the user's home directory.
         if source.starts_with("~") {
             let hd = match home_dir() {
@@ -73,8 +72,7 @@ pub fn run_source(source: &Path, state: &mut State) -> io::Result<()> {
                 .to_string_lossy()
                 .replacen("~", hd.to_str().unwrap_or(""), 1)
                 .into()
-        }
-        else {
+        } else {
             source.to_path_buf()
         }
     };

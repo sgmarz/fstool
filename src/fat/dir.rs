@@ -388,11 +388,12 @@ pub fn build_entry_set(
     let units = validate_name(name)?;
     let mut short_entry = *template;
     if let Some((short, flags)) = short_only(name)
-        && !existing.contains(&short) {
-            short_entry[0..11].copy_from_slice(&short);
-            short_entry[12] = flags;
-            return Ok(vec![short_entry]);
-        }
+        && !existing.contains(&short)
+    {
+        short_entry[0..11].copy_from_slice(&short);
+        short_entry[12] = flags;
+        return Ok(vec![short_entry]);
+    }
     let short = generate_short(name, existing)?;
     short_entry[0..11].copy_from_slice(&short);
     short_entry[12] = 0;

@@ -49,8 +49,7 @@ impl BlockCache {
             let size = usize::min(source.data.len(), data.len());
             data[..size].copy_from_slice(&source.data[..size]);
             true
-        }
-        else {
+        } else {
             false
         }
     }

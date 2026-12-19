@@ -9,15 +9,14 @@ pub mod inode;
 pub mod mkfs;
 pub mod superblock;
 
-
 // Exports
 pub use super::bitmap::Bitmap;
 use crate::fs::{FileSystem, FsDriver};
-use std::fs::File;
 pub use direntry::DirEntry;
 pub use fs::MinixFileSystem;
 pub use fs::check_valid;
 pub use inode::Inode;
+use std::fs::File;
 pub use superblock::Superblock;
 
 use std::io;
@@ -30,7 +29,9 @@ pub(in crate::minix) fn get_indirect_zone(
     fs.read_zone(zone, &mut buf)?;
 
     Ok(buf
-        .as_chunks::<{ consts::ZONE_POINTER_BYTES }>().0.iter()
+        .as_chunks::<{ consts::ZONE_POINTER_BYTES }>()
+        .0
+        .iter()
         .map(|chunk| chunk.iter().rfold(0, |acc, &b| (acc << 8) | b as u32))
         .collect())
 }

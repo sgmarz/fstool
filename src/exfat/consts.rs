@@ -73,7 +73,6 @@ pub const GEN_FLAG_ALLOC_POSSIBLE: u8 = 0x01;
 /// This is ExFAT's major performance optimization for large sequential writes.
 pub const GEN_FLAG_NO_FAT_CHAIN: u8 = 0x02;
 
-
 // TIMESTAMP ENCODING
 /// The year offset used in packed ExFAT timestamps (year field = actual_year − 1980).
 pub const EXFAT_EPOCH_YEAR: u16 = 1980;
@@ -84,7 +83,6 @@ pub const EXFAT_10MS_MAX: u8 = 199;
 /// UTC offset field meaning "no timezone information".
 pub const EXFAT_UTC_UNKNOWN: u8 = 0x00;
 
-
 // UPCASE TABLE
 /// CRC32 of the standard exFAT upcase table (all 2^16 entries).
 /// Used to verify the table after reading it from disk.
@@ -92,7 +90,6 @@ pub const UPCASE_TABLE_CHECKSUM: u32 = 0xE619_D30D;
 
 /// Number of UTF-16 code units in the full upcase table.
 pub const UPCASE_TABLE_CHARS: usize = 65536;
-
 
 // NAME LIMITS
 /// Maximum filename length in UTF-16 code units.
@@ -107,7 +104,6 @@ pub const MAX_FILE_NAME_ENTRIES: usize = 17;
 /// Maximum number of secondary entries in a single file entry set.
 /// 1 Stream Extension + up to 17 File Name entries.
 pub const MAX_SECONDARY_COUNT: u8 = 18;
-
 
 // VOLUME LABEL
 /// Maximum volume label length in UTF-16 code units.

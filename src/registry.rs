@@ -71,11 +71,9 @@ pub fn open_image(
         .open(path)?;
     let driver = match fs_type {
         Some(t) => find(t).ok_or_else(|| unknown_type(t))?,
-        None => {
-            probe(&mut file).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "no suitable filesystem found")
-            })?
-        }
+        None => probe(&mut file).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "no suitable filesystem found")
+        })?,
     };
     driver.open(file, writable)
 }

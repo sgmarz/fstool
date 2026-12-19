@@ -80,7 +80,11 @@ pub fn parse_block(buf: &[u8], has_ft: bool) -> io::Result<Vec<RawEntry>> {
         } else {
             (le::u16_at(buf, off + 6) as usize, 0)
         };
-        if rec_len < 8 || !rec_len.is_multiple_of(4) || off + rec_len > buf.len() || 8 + name_len > rec_len {
+        if rec_len < 8
+            || !rec_len.is_multiple_of(4)
+            || off + rec_len > buf.len()
+            || 8 + name_len > rec_len
+        {
             return Err(corrupt(format!(
                 "ext: corrupt directory entry at offset {}",
                 off

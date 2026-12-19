@@ -99,8 +99,7 @@ pub fn parse_size_string(string: &str) -> Result<u64, std::num::ParseIntError> {
                 Ok(x) => Ok(x << 30),
                 Err(e) => Err(e),
             };
-        }
-        else if string.ends_with('T') || string.ends_with('t') {
+        } else if string.ends_with('T') || string.ends_with('t') {
             return match string[..string.len() - 1].parse::<u64>() {
                 Ok(x) => Ok(x << 40),
                 Err(e) => Err(e),

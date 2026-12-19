@@ -244,10 +244,7 @@ impl MzfatFileSystem {
     fn load_dir(&mut self, dir: u64) -> io::Result<Entry> {
         let e = self.load(dir)?;
         if !e.is_dir() {
-            return Err(error(
-                io::ErrorKind::NotADirectory,
-                "Not a directory.",
-            ));
+            return Err(error(io::ErrorKind::NotADirectory, "Not a directory."));
         }
         Ok(e)
     }
@@ -365,13 +362,11 @@ impl MzfatFileSystem {
                 }
                 chain.push(b);
             }
-        }
-        else if need < chain.len() {
+        } else if need < chain.len() {
             if need == 0 {
                 self.free_chain(e.first_block)?;
                 e.first_block = 0;
-            }
-            else {
+            } else {
                 let last = chain[need - 1];
                 let rest = self.fat[last as usize];
                 self.fat[last as usize] = FAT_END;
@@ -495,8 +490,7 @@ impl MzfatFileSystem {
         e.chain = self.chain(e.first_block)?;
         e.nlinks = if e.is_dir() {
             2 + self.slots(ino)?.iter().filter(|(_, s)| s.is_dir()).count() as u32
-        }
-        else {
+        } else {
             1
         };
         Ok(e)
@@ -575,8 +569,7 @@ impl FileSystem for MzfatFileSystem {
         }
     }
 
-    fn create(&mut self, dir: u64, name: &str, ftype: FileType, attr: &NewAttr)
-    -> io::Result<u64> {
+    fn create(&mut self, dir: u64, name: &str, ftype: FileType, attr: &NewAttr) -> io::Result<u64> {
         self.writeback()?;
         validate_name(name)?;
         if self.find(dir, name)?.is_some() {
@@ -644,8 +637,13 @@ impl FileSystem for MzfatFileSystem {
         self.touch(dir)
     }
 
-    fn rename(&mut self, src_dir: u64, src_name: &str, dst_dir: u64, dst_name: &str)
-    -> io::Result<()> {
+    fn rename(
+        &mut self,
+        src_dir: u64,
+        src_name: &str,
+        dst_dir: u64,
+        dst_name: &str,
+    ) -> io::Result<()> {
         self.writeback()?;
         validate_name(dst_name)?;
         let Some((ino, mut e)) = self.find(src_dir, src_name)? else {
@@ -668,8 +666,7 @@ impl FileSystem for MzfatFileSystem {
         if src_dir == dst_dir {
             // Same directory: just rewrite the name in place.
             self.write_entry(ino, &e)?;
-        }
-        else {
+        } else {
             // Different directory: copy the entry to a free slot of the
             // destination, then free the old slot. The data blocks do not
             // move.

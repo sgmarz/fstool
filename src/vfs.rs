@@ -298,7 +298,11 @@ impl Vfs {
         if writable && !m.fs.is_writable() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("{}: the {} driver cannot write to this image.", m.path, m.fs.name()),
+                format!(
+                    "{}: the {} driver cannot write to this image.",
+                    m.path,
+                    m.fs.name()
+                ),
             ));
         }
         m.writable = writable;
@@ -320,7 +324,12 @@ impl Vfs {
     /// Resolve `path` (absolute, or relative to `cwd`) to a node, following
     /// symbolic links and crossing mount points. When `follow_last` is
     /// false, a symbolic link in the final component is returned itself.
-    pub fn resolve(&mut self, cwd: &[String], path: &str, follow_last: bool) -> io::Result<Resolved> {
+    pub fn resolve(
+        &mut self,
+        cwd: &[String],
+        path: &str,
+        follow_last: bool,
+    ) -> io::Result<Resolved> {
         let raw = build_path_noderef(cwd, path);
         let mut queue: VecDeque<String> = split_path(&raw).into_iter().map(String::from).collect();
         // The stack of (name, node) from the root to the current directory.
@@ -382,11 +391,13 @@ impl Vfs {
             stack.push((comp, child));
         }
 
-        let (name, node) = stack.last().cloned().unwrap_or((String::new(), self.root()));
+        let (name, node) = stack
+            .last()
+            .cloned()
+            .unwrap_or((String::new(), self.root()));
         let parent = if stack.len() > 1 {
             stack[stack.len() - 2].1
-        }
-        else {
+        } else {
             node
         };
         Ok(Resolved {
@@ -454,8 +465,7 @@ impl Vfs {
                 let node = self.cross(raw);
                 let ftype = if node == raw {
                     e.ftype
-                }
-                else {
+                } else {
                     FileType::Directory
                 };
                 VEntry {
@@ -493,8 +503,13 @@ impl Vfs {
         self.writable_fs(node.mount)?.truncate(node.ino, size)
     }
 
-    pub fn create(&mut self, dir: Node, name: &str, ftype: FileType, attr: &NewAttr)
-    -> io::Result<Node> {
+    pub fn create(
+        &mut self,
+        dir: Node,
+        name: &str,
+        ftype: FileType,
+        attr: &NewAttr,
+    ) -> io::Result<Node> {
         let ino = self
             .writable_fs(dir.mount)?
             .create(dir.ino, name, ftype, attr)?;
@@ -504,8 +519,13 @@ impl Vfs {
         })
     }
 
-    pub fn symlink(&mut self, dir: Node, name: &str, target: &str, attr: &NewAttr)
-    -> io::Result<Node> {
+    pub fn symlink(
+        &mut self,
+        dir: Node,
+        name: &str,
+        target: &str,
+        attr: &NewAttr,
+    ) -> io::Result<Node> {
         let ino = self
             .writable_fs(dir.mount)?
             .symlink(dir.ino, name, target, attr)?;
@@ -542,8 +562,13 @@ impl Vfs {
     }
 
     /// Rename within one mount. Mount points cannot be moved.
-    pub fn rename(&mut self, src_dir: Node, src_name: &str, dst_dir: Node, dst_name: &str)
-    -> io::Result<()> {
+    pub fn rename(
+        &mut self,
+        src_dir: Node,
+        src_name: &str,
+        dst_dir: Node,
+        dst_name: &str,
+    ) -> io::Result<()> {
         if src_dir.mount != dst_dir.mount {
             return Err(cross_device());
         }
@@ -559,8 +584,7 @@ impl Vfs {
     pub fn has_mounts_below(&self, path: &str) -> bool {
         let prefix = if path == "/" {
             "/".to_string()
-        }
-        else {
+        } else {
             format!("{}/", path.trim_end_matches('/'))
         };
         self.mounts

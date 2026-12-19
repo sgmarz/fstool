@@ -28,11 +28,17 @@ pub mod support;
 
 impl SuperblockOperations for MinixFileSystem {
     fn get_num_inodes(&self) -> AllocationData {
-        AllocationData::new(self.imap.count_taken() as u64, self.imap.count_free() as u64)
+        AllocationData::new(
+            self.imap.count_taken() as u64,
+            self.imap.count_free() as u64,
+        )
     }
 
     fn get_num_blocks(&self) -> AllocationData {
-        AllocationData::new(self.zmap.count_taken() as u64, self.zmap.count_free() as u64)
+        AllocationData::new(
+            self.zmap.count_taken() as u64,
+            self.zmap.count_free() as u64,
+        )
     }
 
     fn get_block_size(&self) -> u64 {
@@ -42,12 +48,10 @@ impl SuperblockOperations for MinixFileSystem {
     fn allocate_inode(&mut self) -> io::Result<u64> {
         match self.imap.take_next() {
             Some(t) if t > 0 => Ok(t as u64),
-            _ => {
-                Err(io::Error::new(
-                    io::ErrorKind::StorageFull,
-                    "no inodes left to allocate",
-                ))
-            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "no inodes left to allocate",
+            )),
         }
     }
 

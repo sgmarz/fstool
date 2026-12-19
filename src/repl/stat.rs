@@ -19,12 +19,10 @@ fn print_inode(inode: &dyn InodeOperations, entries: Option<usize>) {
         make_combined_list(inode)
     );
     match inode.get_file_type() {
-        FileType::Directory => {
-            match entries {
-                Some(n) => println!("Size     : {} bytes ({} entries)", inode.get_size(), n),
-                None => println!("Size     : {} bytes", inode.get_size()),
-            }
-        }
+        FileType::Directory => match entries {
+            Some(n) => println!("Size     : {} bytes ({} entries)", inode.get_size(), n),
+            None => println!("Size     : {} bytes", inode.get_size()),
+        },
         FileType::BlockDevice | FileType::CharacterDevice | FileType::Fifo | FileType::Socket => {}
         _ => {
             println!("Size     : {} bytes", inode.get_size());
@@ -37,8 +35,7 @@ fn print_inode(inode: &dyn InodeOperations, entries: Option<usize>) {
         inode.get_nlinks(),
         if inode.get_nlinks() == 0 {
             "(not allocated)"
-        }
-        else {
+        } else {
             ""
         }
     );
@@ -223,8 +220,7 @@ fn du_item(
     // Note: -s takes precedence over -d if both are given.
     let within_depth = if opts.summarize {
         depth == 0
-    }
-    else {
+    } else {
         opts.max_depth.is_none_or(|d| depth <= d)
     };
 
@@ -284,13 +280,11 @@ pub(super) fn do_du(state: &mut State, args: Args) {
     let paths = if paths.is_empty() { vec!["."] } else { paths };
     let targets: Vec<(String, Node)> = paths
         .iter()
-        .filter_map(|p| {
-            match state.resolve(p, true) {
-                Ok(r) => Some((r.path, r.node)),
-                Err(e) => {
-                    println!("du: {}: {}", p, e);
-                    None
-                }
+        .filter_map(|p| match state.resolve(p, true) {
+            Ok(r) => Some((r.path, r.node)),
+            Err(e) => {
+                println!("du: {}: {}", p, e);
+                None
             }
         })
         .collect();

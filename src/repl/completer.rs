@@ -77,7 +77,11 @@ impl State {
             // Hidden files only when asked for.
             .filter(|e| !e.name.starts_with('.') || file_part.starts_with('.'))
             .map(|e| {
-                let slash = if e.ftype == FileType::Directory { "/" } else { "" };
+                let slash = if e.ftype == FileType::Directory {
+                    "/"
+                } else {
+                    ""
+                };
                 format!("{}{}{}", dir_part, e.name, slash)
             })
             .collect();

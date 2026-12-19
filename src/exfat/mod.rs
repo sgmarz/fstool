@@ -46,7 +46,9 @@ impl ExfatFileSystem {
             stream.seek(SeekFrom::Start(offset))?;
             stream.read_exact(&mut buffer)?;
             buffer
-                .as_chunks::<4>().0.iter()
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|chunk| u32::from_le_bytes(*chunk))
                 .collect::<Vec<u32>>()
         };

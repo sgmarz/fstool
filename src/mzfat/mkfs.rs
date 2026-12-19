@@ -19,11 +19,9 @@ use std::{
 fn choose_block_size(size: u64) -> u32 {
     if size >= 16 << 20 {
         4096
-    }
-    else if size >= 1 << 20 {
+    } else if size >= 1 << 20 {
         1024
-    }
-    else {
+    } else {
         512
     }
 }
@@ -82,8 +80,7 @@ pub fn format(file: &mut File, size: u64) -> io::Result<()> {
             let n = (fat_block * per_block + i) as u64;
             let value = if n < sb.data_start() as u64 || n >= total_blocks as u64 {
                 FAT_RESERVED
-            }
-            else {
+            } else {
                 FAT_FREE
             };
             put_u32(&mut buf, i * 4, value);

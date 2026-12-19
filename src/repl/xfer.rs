@@ -39,8 +39,7 @@ pub(super) fn do_get(state: &mut State, args: Args) {
     let local = if path.len() == 1 {
         // There is only one argument, remote is local, but just the filename part.
         fname_from_path(&remote.path).to_string()
-    }
-    else {
+    } else {
         // There are two arguments, so take the second as the download filename part.
         path[1].to_string()
     };
@@ -54,8 +53,7 @@ pub(super) fn do_get(state: &mut State, args: Args) {
                 return;
             }
         }
-    }
-    else {
+    } else {
         // Force is not specified, ask the user if you want to overwrite the local file.
         match File::options().write(true).create_new(true).open(&local) {
             Ok(fl) => fl,
@@ -136,15 +134,13 @@ pub(super) fn do_put(state: &mut State, args: Args) {
     //   b) Otherwise, the destination names the file itself.
     let (dir, name) = match state.resolve(&remote_arg, true) {
         Ok(r) if r.ftype == FileType::Directory => (r, local_name.clone()),
-        _ => {
-            match state.resolve_parent(&remote_arg) {
-                Ok(x) => x,
-                Err(e) => {
-                    println!("{}: {}", remote_arg, e);
-                    return;
-                }
+        _ => match state.resolve_parent(&remote_arg) {
+            Ok(x) => x,
+            Err(e) => {
+                println!("{}: {}", remote_arg, e);
+                return;
             }
-        }
+        },
     };
     let remote = join_path(&dir.path, &name);
 
@@ -203,7 +199,13 @@ pub(super) fn do_put(state: &mut State, args: Args) {
         let need_blocks = flsize.div_ceil(bsize);
         let have_blocks = stats.blocks.free
             + existing
-                .and_then(|n| state.vfs().inode(n).ok().map(|i| i.get_size().div_ceil(bsize)))
+                .and_then(|n| {
+                    state
+                        .vfs()
+                        .inode(n)
+                        .ok()
+                        .map(|i| i.get_size().div_ceil(bsize))
+                })
                 .unwrap_or(0);
         if have_blocks < need_blocks {
             println!(
@@ -383,10 +385,7 @@ fn cp_item(
                 println!("'{}' -> '{}'", src_path, dst_name);
             }
         }
-        FileType::BlockDevice
-        | FileType::CharacterDevice
-        | FileType::Fifo
-        | FileType::Socket => {
+        FileType::BlockDevice | FileType::CharacterDevice | FileType::Fifo | FileType::Socket => {
             state.vfs().create(dst_dir, dst_name, ftype, &attr)?;
             if verbose {
                 println!("'{}' -> '{}'", src_path, dst_name);

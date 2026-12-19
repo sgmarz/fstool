@@ -3,8 +3,7 @@
 //! © Stephen Marz
 //! 8 June 2026
 use crate::fs::{
-    AllocationData, DirEntry as FsDirEntry, FileSystem, FileType, FsStats, InodeOperations,
-    NewAttr,
+    AllocationData, DirEntry as FsDirEntry, FileSystem, FileType, FsStats, InodeOperations, NewAttr,
 };
 use crate::minix::{MinixFileSystem, consts, get_indirect_zone};
 use std::io::{self, Error, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -23,8 +22,7 @@ impl MinixFileSystem {
                     block_num, self.superblock.first_data_zone
                 ),
             ));
-        }
-        else if block_num >= self.superblock.num_zones as u64 {
+        } else if block_num >= self.superblock.num_zones as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
@@ -143,8 +141,13 @@ impl FileSystem for MinixFileSystem {
         self.do_unlink(dir, name)
     }
 
-    fn rename(&mut self, src_dir: u64, src_name: &str, dst_dir: u64, dst_name: &str)
-    -> io::Result<()> {
+    fn rename(
+        &mut self,
+        src_dir: u64,
+        src_name: &str,
+        dst_dir: u64,
+        dst_name: &str,
+    ) -> io::Result<()> {
         self.do_rename(src_dir, src_name, dst_dir, dst_name)
     }
 
@@ -312,8 +315,7 @@ impl FileSystem for MinixFileSystem {
                 byte_at += bsize;
                 if byte_at <= cur_offset {
                     // This block lies entirely before our write offset.
-                }
-                else {
+                } else {
                     let blk_off = cur_offset % bsize;
                     self.read_zone($blk as u64, &mut block_data)?;
                     let to_write = u64::min(bsize - blk_off, buffer_len - bytes_written);
@@ -452,8 +454,7 @@ impl FileSystem for MinixFileSystem {
                     let mut blocks = self.get_inode(inode_num)?.get_blocks();
                     blocks[block_idx] = nb;
                     self.get_inode_mut(inode_num)?.set_blocks(&blocks);
-                }
-                else if block_idx < ind_zone_end {
+                } else if block_idx < ind_zone_end {
                     // ---- Single indirect ----
                     let ind_idx = block_idx - ind_zone_start;
 
@@ -468,8 +469,7 @@ impl FileSystem for MinixFileSystem {
                         blocks[consts::INDIRECT_ZONE] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                         nb
-                    }
-                    else {
+                    } else {
                         ind_ptr_blk
                     };
 
@@ -479,17 +479,15 @@ impl FileSystem for MinixFileSystem {
                     self.read_zone(ind_ptr_blk, &mut buf)?;
                     write_ptr(&mut buf, ind_idx, nb);
                     self.write_zone(ind_ptr_blk, &buf)?;
-                }
-                else if block_idx < dind_zone_end {
+                } else if block_idx < dind_zone_end {
                     // ---- Double indirect ----
                     let drel = block_idx - dind_zone_start;
                     let ind_i = drel / ptrs_per_block;
                     let blk_i = drel % ptrs_per_block;
 
                     // Level 1: dind pointer block
-                    let dind_ptr_blk = {
-                        self.get_inode(inode_num)?.get_blocks()[consts::DINDIRECT_ZONE]
-                    };
+                    let dind_ptr_blk =
+                        { self.get_inode(inode_num)?.get_blocks()[consts::DINDIRECT_ZONE] };
                     let dind_ptr_blk = if dind_ptr_blk == 0 {
                         let nb = self.alloc_zone()?;
                         self.write_zone(nb, &zeros)?;
@@ -497,8 +495,7 @@ impl FileSystem for MinixFileSystem {
                         blocks[consts::DINDIRECT_ZONE] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                         nb
-                    }
-                    else {
+                    } else {
                         dind_ptr_blk
                     };
 
@@ -512,8 +509,7 @@ impl FileSystem for MinixFileSystem {
                         write_ptr(&mut dind_buf, ind_i, nb);
                         self.write_zone(dind_ptr_blk, &dind_buf)?;
                         nb
-                    }
-                    else {
+                    } else {
                         ind_ptr_blk
                     };
 
@@ -524,8 +520,7 @@ impl FileSystem for MinixFileSystem {
                     self.read_zone(ind_ptr_blk, &mut ind_buf)?;
                     write_ptr(&mut ind_buf, blk_i, nb);
                     self.write_zone(ind_ptr_blk, &ind_buf)?;
-                }
-                else {
+                } else {
                     // ---- Triple indirect ----
                     let trel = block_idx - tind_zone_start;
                     let ppb2 = ptrs_per_block * ptrs_per_block;
@@ -534,9 +529,8 @@ impl FileSystem for MinixFileSystem {
                     let blk_i = trel % ptrs_per_block;
 
                     // Level 1: tind pointer block
-                    let tind_ptr_blk = {
-                        self.get_inode(inode_num)?.get_blocks()[consts::TINDIRECT_ZONE]
-                    };
+                    let tind_ptr_blk =
+                        { self.get_inode(inode_num)?.get_blocks()[consts::TINDIRECT_ZONE] };
                     let tind_ptr_blk = if tind_ptr_blk == 0 {
                         let nb = self.alloc_zone()?;
                         self.write_zone(nb, &zeros)?;
@@ -544,8 +538,7 @@ impl FileSystem for MinixFileSystem {
                         blocks[consts::TINDIRECT_ZONE] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                         nb
-                    }
-                    else {
+                    } else {
                         tind_ptr_blk
                     };
 
@@ -559,8 +552,7 @@ impl FileSystem for MinixFileSystem {
                         write_ptr(&mut tind_buf, dind_i, nb);
                         self.write_zone(tind_ptr_blk, &tind_buf)?;
                         nb
-                    }
-                    else {
+                    } else {
                         dind_ptr_blk
                     };
 
@@ -574,8 +566,7 @@ impl FileSystem for MinixFileSystem {
                         write_ptr(&mut dind_buf, ind_i, nb);
                         self.write_zone(dind_ptr_blk, &dind_buf)?;
                         nb
-                    }
-                    else {
+                    } else {
                         ind_ptr_blk
                     };
 
@@ -588,8 +579,7 @@ impl FileSystem for MinixFileSystem {
                     self.write_zone(ind_ptr_blk, &ind_buf)?;
                 }
             }
-        }
-        else {
+        } else {
             // ==============================================================
             // SHRINK: free blocks new_num_blocks..old_num_blocks
             // ==============================================================
@@ -666,8 +656,7 @@ impl FileSystem for MinixFileSystem {
                             // Which data-block entries inside this indirect block to free?
                             let blk_start = if ind_i == ind_from {
                                 drel_from % ptrs_per_block
-                            }
-                            else {
+                            } else {
                                 0
                             };
                             let blk_end = {
@@ -748,8 +737,7 @@ impl FileSystem for MinixFileSystem {
                                 if ind_ptr_blk != 0 {
                                     let blk_start = if ind_i == ind_from {
                                         drel_from % ptrs_per_block
-                                    }
-                                    else {
+                                    } else {
                                         0
                                     };
                                     let blk_end = {
@@ -769,8 +757,7 @@ impl FileSystem for MinixFileSystem {
                                     self.write_zone(ind_ptr_blk, &ind_buf)?;
 
                                     if blk_start == 0 {
-                                        let _ =
-                                            self.free_zone(ind_ptr_blk);
+                                        let _ = self.free_zone(ind_ptr_blk);
                                         write_ptr(&mut dind_buf, ind_i, 0);
                                         dind_dirty = true;
                                     }
@@ -814,7 +801,10 @@ impl FileSystem for MinixFileSystem {
         // in one zone.
         let target_bytes = target.len();
         if target_bytes >= self.superblock.block_size as usize {
-            return Err(Error::new(ErrorKind::FileTooLarge, "symlink target too long"));
+            return Err(Error::new(
+                ErrorKind::FileTooLarge,
+                "symlink target too long",
+            ));
         }
         self.truncate(inode, 0)?;
         self.write_file(inode, 0, target.as_bytes())?;

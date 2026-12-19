@@ -129,10 +129,8 @@ fn make_filesystem(file: &mut fs::File, size: u64) -> io::Result<()> {
     // a guess, but it seems to work for most situations when the file system is sufficiently
     // large.
     let num_inodes = num_blocks / 3;
-    let imap_blocks =
-        num_inodes.div_ceil(DEFAULT_BLOCK_SIZE as u32 * 8);
-    let zmap_blocks =
-        num_blocks.div_ceil(DEFAULT_BLOCK_SIZE as u32 * 8);
+    let imap_blocks = num_inodes.div_ceil(DEFAULT_BLOCK_SIZE as u32 * 8);
+    let zmap_blocks = num_blocks.div_ceil(DEFAULT_BLOCK_SIZE as u32 * 8);
     let inode_blocks = (num_inodes * INODE_BYTES as u32).div_ceil(DEFAULT_BLOCK_SIZE as u32);
     // 1 block for boot, 1 block for superblock, then the imap and zmap blocks, then the inode blocks
     let first_data_zone = 2 + imap_blocks + zmap_blocks + inode_blocks;

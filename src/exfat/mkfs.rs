@@ -72,8 +72,7 @@ fn crc32(data: &[u8]) -> u32 {
         for _ in 0..8 {
             crc = if crc & 0x8000_0000 != 0 {
                 (crc << 1) ^ 0x04C1_1DB7
-            }
-            else {
+            } else {
                 crc << 1
             };
         }
@@ -95,24 +94,19 @@ impl ExfatFileSystem {
         let spc = if size < 256 * 1024 * 1024 {
             // < 256 MiB
             4
-        }
-        else if size < 1024 * 1024 * 1024 {
+        } else if size < 1024 * 1024 * 1024 {
             // < 1 GiB
             8
-        }
-        else if size < 128_u64 * 1024 * 1024 * 1024 {
+        } else if size < 128_u64 * 1024 * 1024 * 1024 {
             // < 128 GiB
             16
-        }
-        else if size < 512_u64 * 1024 * 1024 * 1024 {
+        } else if size < 512_u64 * 1024 * 1024 * 1024 {
             // < 512 GiB
             32
-        }
-        else if size <= 2_u64 * 1024 * 1024 * 1024 * 1024 {
+        } else if size <= 2_u64 * 1024 * 1024 * 1024 * 1024 {
             // <= 2 TiB
             64
-        }
-        else {
+        } else {
             128
         };
 
@@ -156,8 +150,7 @@ impl ExfatFileSystem {
             let needed = ((cluster_count + 2) * 4).div_ceil(bps);
             if needed > fat_length {
                 align_up(needed, spc) // one extra cluster-group covers it
-            }
-            else {
+            } else {
                 fat_length
             }
         };
@@ -292,8 +285,7 @@ impl ExfatFileSystem {
             let c = bitmap_start as usize + i;
             fat[c] = if i + 1 < bitmap_clusters as usize {
                 c as u32 + 1
-            }
-            else {
+            } else {
                 consts::EXFAT_EOC
             };
         }
@@ -303,15 +295,14 @@ impl ExfatFileSystem {
             let c = upcase_start as usize + i;
             fat[c] = if i + 1 < upcase_clusters as usize {
                 c as u32 + 1
-            }
-            else {
+            } else {
                 consts::EXFAT_EOC
             };
         }
 
         // Root directory occupies exactly one cluster.
         fat[root_start as usize] = consts::EXFAT_EOC;
-        
+
         // Print the Main Boot Sector.
         println!("{:?}", mbs);
         let fat_raw: Vec<u8> = fat.iter().flat_map(|x| x.to_le_bytes()).collect();

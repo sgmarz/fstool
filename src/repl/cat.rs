@@ -181,16 +181,13 @@ pub(super) fn do_hexdump(state: &mut State, args: Args) {
                     return;
                 }
             }
-        }
-        else if let Ok(bytes) = args[0].parse::<u64>() {
+        } else if let Ok(bytes) = args[0].parse::<u64>() {
             (0, bytes, args[1])
-        }
-        else {
+        } else {
             println!("{}: could not parse start or finish.", args[0]);
             return;
         }
-    }
-    else {
+    } else {
         (0, MAX_SIZE, args[0])
     };
     let Some((target, file_size)) = open_regular(state, name) else {
@@ -234,12 +231,10 @@ fn hex_dump_line(line_offset: u64, buffer: &[u8]) {
     });
     (0..rem).for_each(|_| print!("   "));
     print!("  |");
-    let to_printable = |baddr: &u8| {
-        match *baddr {
-            b if b.is_ascii_graphic() => b as char,
-            b' ' => ' ',
-            _ => '.',
-        }
+    let to_printable = |baddr: &u8| match *baddr {
+        b if b.is_ascii_graphic() => b as char,
+        b' ' => ' ',
+        _ => '.',
     };
     buffer[..num_bytes]
         .iter()

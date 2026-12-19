@@ -56,10 +56,7 @@ pub(super) fn do_umask(state: &mut State, args: Args) {
         }
         Ok(m) => m & 0o777,
         Err(_) => {
-            println!(
-                "umask: invalid mask: {}. Must be an octal number.",
-                args[0]
-            );
+            println!("umask: invalid mask: {}. Must be an octal number.", args[0]);
             return;
         }
     };
@@ -96,8 +93,7 @@ fn print_df(state: &mut State, id: usize) {
     let pct = |part: u64, total: u64| {
         if total == 0 {
             0.0
-        }
-        else {
+        } else {
             part as f64 * 100.0 / total as f64
         }
     };
@@ -106,8 +102,7 @@ fn print_df(state: &mut State, id: usize) {
     let bsize = stats.block_size;
     if inode_data.total() == 0 {
         println!("No inode table (inodes are created as needed).");
-    }
-    else {
+    } else {
         println!("{} inodes.", inode_data.total());
         println!(
             "   {} taken ({:.2}%).",
@@ -227,15 +222,13 @@ pub(super) fn do_chown(state: &mut State, args: Args) {
     };
     let group_result = match owner_group.get(1) {
         None => None,
-        Some(group) => {
-            match group.parse::<u32>() {
-                Ok(g) => Some(g),
-                Err(_) => {
-                    println!("{}: could not convert group to number.", group);
-                    return;
-                }
+        Some(group) => match group.parse::<u32>() {
+            Ok(g) => Some(g),
+            Err(_) => {
+                println!("{}: could not convert group to number.", group);
+                return;
             }
-        }
+        },
     };
     let target = match state.resolve(args[1], true) {
         Ok(x) => x,
@@ -275,8 +268,7 @@ impl Xorshift64 {
         Self {
             state: if seed == 0 {
                 0xdead_beef_cafe_f00d
-            }
-            else {
+            } else {
                 seed
             },
         }
@@ -314,18 +306,14 @@ impl Xorshift64 {
 pub(super) fn open_or_create_file(state: &mut State, path: &str) -> io::Result<Node> {
     match state.resolve(path, true) {
         Ok(r) if r.ftype == FileType::Regular => Ok(r.node),
-        Ok(r) if r.ftype == FileType::Directory => {
-            Err(io::Error::new(
-                io::ErrorKind::IsADirectory,
-                format!("{}: Is a directory.", r.path),
-            ))
-        }
-        Ok(r) => {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{}: Not a regular file.", r.path),
-            ))
-        }
+        Ok(r) if r.ftype == FileType::Directory => Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("{}: Is a directory.", r.path),
+        )),
+        Ok(r) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: Not a regular file.", r.path),
+        )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let (parent, name) = state.resolve_parent(path)?;
             let attr = state.attr(state.file_umask());
@@ -467,8 +455,7 @@ pub(super) fn do_mknod(state: &mut State, args: Args) {
             }
         };
         (major, minor)
-    }
-    else {
+    } else {
         (0, 0)
     };
 
@@ -525,8 +512,7 @@ pub(super) fn do_ln(state: &mut State, args: Args) {
     // target is linked itself, as with GNU ln).
     let hard_target = if soft {
         None
-    }
-    else {
+    } else {
         match state.resolve(target, false) {
             Ok(t) => Some(t),
             Err(e) => {

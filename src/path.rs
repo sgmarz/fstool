@@ -46,8 +46,7 @@ fn path_to_unix_string(path: &Path) -> String {
 pub fn build_path_noderef(cwd: &[String], name: &str) -> String {
     let path = if Path::new(name).is_absolute() {
         PathBuf::from(name)
-    }
-    else {
+    } else {
         let mut p = PathBuf::from("/");
         for component in cwd {
             p.push(component);
@@ -84,13 +83,11 @@ pub fn fname_from_path(path: &str) -> &str {
 pub fn split_path(path: &str) -> Vec<&str> {
     Path::new(path)
         .components()
-        .filter_map(|c| {
-            match c {
-                Component::Normal(name) => name.to_str(),
-                Component::ParentDir => Some(".."),
-                Component::CurDir => Some("."),
-                _ => None,
-            }
+        .filter_map(|c| match c {
+            Component::Normal(name) => name.to_str(),
+            Component::ParentDir => Some(".."),
+            Component::CurDir => Some("."),
+            _ => None,
         })
         .collect()
 }
@@ -104,8 +101,7 @@ pub fn split_path(path: &str) -> Vec<&str> {
 pub fn join_path(dir: &str, name: &str) -> String {
     if dir == "/" || dir.is_empty() {
         format!("/{}", name)
-    }
-    else {
+    } else {
         format!("{}/{}", dir.trim_end_matches('/'), name)
     }
 }

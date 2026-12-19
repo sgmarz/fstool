@@ -23,14 +23,24 @@ pub(super) fn rm_tree(
     if state.vfs().mount_at(node).is_some() {
         return Err(io::Error::new(
             io::ErrorKind::ResourceBusy,
-            format!("cannot remove '{}': Device or resource busy (mount point)", path),
+            format!(
+                "cannot remove '{}': Device or resource busy (mount point)",
+                path
+            ),
         ));
     }
     if state.vfs().ftype(node)? == FileType::Directory {
         let children = state.vfs().read_dir(node)?;
         for child in children {
             let child_path = join_path(path, &child.name);
-            rm_tree(state, node, &child.name, child.node, &child_path, interactive)?;
+            rm_tree(
+                state,
+                node,
+                &child.name,
+                child.node,
+                &child_path,
+                interactive,
+            )?;
         }
     }
 

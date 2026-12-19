@@ -87,8 +87,7 @@ impl SuperblockOperations for MainBootSector {
     fn get_num_blocks(&self) -> AllocationData {
         let taken = if self.percent_in_use == 0xFF {
             0
-        }
-        else {
+        } else {
             (self.cluster_count as f64 * (self.percent_in_use as f64 / 100.0)).round() as u64
         };
         AllocationData {
@@ -227,14 +226,12 @@ impl std::fmt::Debug for MainBootSector {
         let boot_signature = u16::from_le_bytes(self.boot_signature.to_le_bytes());
         let magic_good = if boot_signature == consts::BOOT_SIGNATURE {
             GREEN_CHECKMARK
-        }
-        else {
+        } else {
             RED_CROSS
         };
         let oem_good = if self.oem_name.cmp(consts::EXFAT_OEM_NAME) == Ordering::Equal {
             GREEN_CHECKMARK
-        }
-        else {
+        } else {
             RED_CROSS
         };
         #[cfg(debug_assertions)]
@@ -300,26 +297,66 @@ impl std::fmt::Debug for MainBootSector {
         #[cfg(not(debug_assertions))]
         {
             f.debug_struct("MainBootSector")
-            .field("jump_boot", &format_args!("{:02x} {:02x} {:02x}", self.jump_boot[0], self.jump_boot[1], self.jump_boot[2]))
-            .field("oem_name", &format_args!("\"{}\" {}", String::from_utf8_lossy(&self.oem_name), oem_good))
-            .field("partition_offset", &partition_offset)
-            .field("volume_length", &volume_length)
-            .field("fat_offset", &fat_offset)
-            .field("fat_length", &format_args!("{} sectors / {} bytes", fat_length, fat_length * bps))
-            .field("cluster_heap_offset", &cluster_heap_offset)
-            .field("cluster_count", &cluster_count)
-            .field("root_directory_cluster", &root_directory_cluster)
-            .field("volume_serial_number", &format_args!("{:04X}-{:04X}", (volume_serial_number >> 16) as u16, (volume_serial_number & 0xFFFF) as u16))
-            .field("file_system_revision", &format_args!("{:#06X}", file_system_revision))
-            .field("volume_flags", &format_args!("{:#06X}", volume_flags))
-            .field("bytes_per_sector_shift", &format_args!("{} ({} bytes)", self.bytes_per_sector_shift, bps))
-            .field("sectors_per_cluster_shift", &format_args!("{} ({} sectors / {} bytes)", self.sectors_per_cluster_shift, spc, spc * bps))
-            .field("number_of_fats", &self.number_of_fats)
-            .field("drive_select", &format_args!("{:#04X}", self.drive_select))
-            .field("percent_in_use", &self.percent_in_use)
-            .field("boot_signature", &format_args!("{:#06X} {}", boot_signature, magic_good))
-            // Omit reserved and boot code for brevity
-            .finish()
+                .field(
+                    "jump_boot",
+                    &format_args!(
+                        "{:02x} {:02x} {:02x}",
+                        self.jump_boot[0], self.jump_boot[1], self.jump_boot[2]
+                    ),
+                )
+                .field(
+                    "oem_name",
+                    &format_args!(
+                        "\"{}\" {}",
+                        String::from_utf8_lossy(&self.oem_name),
+                        oem_good
+                    ),
+                )
+                .field("partition_offset", &partition_offset)
+                .field("volume_length", &volume_length)
+                .field("fat_offset", &fat_offset)
+                .field(
+                    "fat_length",
+                    &format_args!("{} sectors / {} bytes", fat_length, fat_length * bps),
+                )
+                .field("cluster_heap_offset", &cluster_heap_offset)
+                .field("cluster_count", &cluster_count)
+                .field("root_directory_cluster", &root_directory_cluster)
+                .field(
+                    "volume_serial_number",
+                    &format_args!(
+                        "{:04X}-{:04X}",
+                        (volume_serial_number >> 16) as u16,
+                        (volume_serial_number & 0xFFFF) as u16
+                    ),
+                )
+                .field(
+                    "file_system_revision",
+                    &format_args!("{:#06X}", file_system_revision),
+                )
+                .field("volume_flags", &format_args!("{:#06X}", volume_flags))
+                .field(
+                    "bytes_per_sector_shift",
+                    &format_args!("{} ({} bytes)", self.bytes_per_sector_shift, bps),
+                )
+                .field(
+                    "sectors_per_cluster_shift",
+                    &format_args!(
+                        "{} ({} sectors / {} bytes)",
+                        self.sectors_per_cluster_shift,
+                        spc,
+                        spc * bps
+                    ),
+                )
+                .field("number_of_fats", &self.number_of_fats)
+                .field("drive_select", &format_args!("{:#04X}", self.drive_select))
+                .field("percent_in_use", &self.percent_in_use)
+                .field(
+                    "boot_signature",
+                    &format_args!("{:#06X} {}", boot_signature, magic_good),
+                )
+                // Omit reserved and boot code for brevity
+                .finish()
         }
     }
 }

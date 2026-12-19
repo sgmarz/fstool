@@ -65,7 +65,10 @@ impl MinixFileSystem {
         }
         let dind = zones[consts::DINDIRECT_ZONE] as u64;
         if dind != 0 {
-            for ind in get_indirect_zone(self, dind)?.into_iter().filter(|&z| z != 0) {
+            for ind in get_indirect_zone(self, dind)?
+                .into_iter()
+                .filter(|&z| z != 0)
+            {
                 out.extend(
                     get_indirect_zone(self, ind as u64)?
                         .into_iter()
@@ -76,7 +79,10 @@ impl MinixFileSystem {
         }
         let tind = zones[consts::TINDIRECT_ZONE] as u64;
         if tind != 0 {
-            for dind in get_indirect_zone(self, tind)?.into_iter().filter(|&z| z != 0) {
+            for dind in get_indirect_zone(self, tind)?
+                .into_iter()
+                .filter(|&z| z != 0)
+            {
                 for ind in get_indirect_zone(self, dind as u64)?
                     .into_iter()
                     .filter(|&z| z != 0)
@@ -122,9 +128,27 @@ impl MinixFileSystem {
         for &z in &zones[..consts::INDIRECT_ZONE] {
             walk(self, z as u64, 0, (first, num_zones), out)?;
         }
-        walk(self, zones[consts::INDIRECT_ZONE] as u64, 1, (first, num_zones), out)?;
-        walk(self, zones[consts::DINDIRECT_ZONE] as u64, 2, (first, num_zones), out)?;
-        walk(self, zones[consts::TINDIRECT_ZONE] as u64, 3, (first, num_zones), out)?;
+        walk(
+            self,
+            zones[consts::INDIRECT_ZONE] as u64,
+            1,
+            (first, num_zones),
+            out,
+        )?;
+        walk(
+            self,
+            zones[consts::DINDIRECT_ZONE] as u64,
+            2,
+            (first, num_zones),
+            out,
+        )?;
+        walk(
+            self,
+            zones[consts::TINDIRECT_ZONE] as u64,
+            3,
+            (first, num_zones),
+            out,
+        )?;
         Ok(())
     }
 
@@ -177,12 +201,10 @@ impl MinixFileSystem {
                     "no zones left to allocate",
                 ))
             }
-            None => {
-                Err(io::Error::new(
-                    io::ErrorKind::StorageFull,
-                    "no zones left to allocate",
-                ))
-            }
+            None => Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "no zones left to allocate",
+            )),
         }
     }
 

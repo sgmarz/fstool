@@ -50,7 +50,10 @@ pub(super) fn do_rmdir(state: &mut State, args: Args) {
         return;
     }
     if target.ftype != FileType::Directory {
-        println!("rmdir: failed to remove '{}': Not a directory.", target.path);
+        println!(
+            "rmdir: failed to remove '{}': Not a directory.",
+            target.path
+        );
         return;
     }
     if state.vfs().mount_at(target.node).is_some() {
@@ -111,8 +114,7 @@ pub(super) fn do_mkdir(state: &mut State, args: Args) {
                 }
             }
         }
-    }
-    else {
+    } else {
         if state.resolve(path, false).is_ok() {
             println!("{}: File exists.", path);
             return;

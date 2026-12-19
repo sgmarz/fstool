@@ -203,9 +203,10 @@ impl FatFileSystem {
             next_id: ROOT_INO + 1,
         };
         if let Some(hint) = fs.read_fsinfo()?.map(|(_, next)| next)
-            && fs.bpb.valid_cluster(hint) {
-                fs.next_free = hint;
-            }
+            && fs.bpb.valid_cluster(hint)
+        {
+            fs.next_free = hint;
+        }
 
         let cs = fs.bpb.cluster_size();
         let mut root = FatNode::from_entry(&[0u8; SLOT], false, cs);
@@ -842,12 +843,13 @@ impl FileSystem for FatFileSystem {
         if let Some(d) = dst_listing
             .iter()
             .find(|e| dir::names_equal(&e.name, dst_name))
-            && d.id != src.id {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("{}: File exists.", dst_name),
-                ));
-            }
+            && d.id != src.id
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{}: File exists.", dst_name),
+            ));
+        }
         let id = src.id;
         let is_dir = self.node(id)?.is_dir();
         if is_dir && src_dir != dst_dir {
@@ -894,18 +896,20 @@ impl FileSystem for FatFileSystem {
             node.dirty = false;
         }
 
-        if is_dir && src_dir != dst_dir
-            && let Some(&c) = self.node(id)?.chain.first() {
-                let parent = self.dir_cluster(dst_dir)?;
-                let off = self.bpb.cluster_offset(c) + SLOT as u64;
-                let mut e = [0u8; SLOT];
-                self.image.read_at(off, &mut e)?;
-                if &e[0..2] == b".." {
-                    le::put_u16(&mut e, 20, (parent >> 16) as u16);
-                    le::put_u16(&mut e, 26, parent as u16);
-                    self.image.write_at(off, &e)?;
-                }
+        if is_dir
+            && src_dir != dst_dir
+            && let Some(&c) = self.node(id)?.chain.first()
+        {
+            let parent = self.dir_cluster(dst_dir)?;
+            let off = self.bpb.cluster_offset(c) + SLOT as u64;
+            let mut e = [0u8; SLOT];
+            self.image.read_at(off, &mut e)?;
+            if &e[0..2] == b".." {
+                le::put_u16(&mut e, 20, (parent >> 16) as u16);
+                le::put_u16(&mut e, 26, parent as u16);
+                self.image.write_at(off, &e)?;
             }
+        }
         let t = now();
         self.touch_dir(src_dir, t)?;
         if dst_dir != src_dir {

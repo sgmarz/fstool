@@ -234,8 +234,7 @@ impl MinixFileSystem {
             FileType::BlockDevice | FileType::CharacterDevice => {
                 // Minix packs the device number into zone 0:
                 // bits 15..8 = major, bits 7..0 = minor.
-                self.inode_mut_ref(ino)?
-                    .set_node(attr.rdev.0, attr.rdev.1);
+                self.inode_mut_ref(ino)?.set_node(attr.rdev.0, attr.rdev.1);
             }
             _ => {}
         }
@@ -268,8 +267,7 @@ impl MinixFileSystem {
             let parent = self.inode_mut_ref(dir)?;
             parent.nlinks = parent.nlinks.saturating_sub(1);
             0
-        }
-        else {
+        } else {
             let inode = self.inode_mut_ref(ino)?;
             inode.nlinks = inode.nlinks.saturating_sub(1);
             inode.ctime = now as u32;

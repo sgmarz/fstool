@@ -187,8 +187,7 @@ pub fn parse_symbolic_mode(mode_str: &str, current_bits: u16, is_dir: bool) -> R
                 b'X' => {
                     if is_dir || (result & 0o111 != 0) {
                         0o111 & who
-                    }
-                    else {
+                    } else {
                         0
                     }
                 }

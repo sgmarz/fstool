@@ -38,12 +38,12 @@ impl FileMap {
         for r in self.runs.drain(..) {
             if let Some(last) = out.last_mut()
                 && last.lblk + last.len == r.lblk
-                    && last.pblk + last.len == r.pblk
-                    && last.uninit == r.uninit
-                {
-                    last.len += r.len;
-                    continue;
-                }
+                && last.pblk + last.len == r.pblk
+                && last.uninit == r.uninit
+            {
+                last.len += r.len;
+                continue;
+            }
             out.push(r);
         }
         self.runs = out;

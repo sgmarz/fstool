@@ -44,15 +44,13 @@ impl Image {
     fn check_range(&self, offset: u64, len: usize) -> io::Result<()> {
         match offset.checked_add(len as u64) {
             Some(end) if end <= self.len => Ok(()),
-            _ => {
-                Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    format!(
-                        "access of {} bytes at offset {} is beyond the end of the image ({} bytes)",
-                        len, offset, self.len
-                    ),
-                ))
-            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!(
+                    "access of {} bytes at offset {} is beyond the end of the image ({} bytes)",
+                    len, offset, self.len
+                ),
+            )),
         }
     }
 
@@ -78,8 +76,7 @@ impl Image {
             let n = usize::min(CHUNK as usize - within, buf.len() - done);
             if let Some(chunk) = self.dirty.get(&idx).or_else(|| self.clean.get(&idx)) {
                 buf[done..done + n].copy_from_slice(&chunk[within..within + n]);
-            }
-            else {
+            } else {
                 let chunk = self.load_chunk(idx)?;
                 buf[done..done + n].copy_from_slice(&chunk[within..within + n]);
                 if self.clean.len() >= MAX_CLEAN_CHUNKS {

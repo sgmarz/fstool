@@ -61,11 +61,12 @@ fn run_ls(vfs: &mut Vfs, entries: Vec<(String, Node)>, do_long: bool, color: boo
             }
         }
         list.sort_by(|(nx, _, lx), (ny, _, ly)| {
-            lx.sort_order().cmp(&ly.sort_order()).then_with(|| nx.cmp(ny))
+            lx.sort_order()
+                .cmp(&ly.sort_order())
+                .then_with(|| nx.cmp(ny))
         });
         list.iter().for_each(|(_, out, _)| println!("{}", out));
-    }
-    else {
+    } else {
         // Not long
         let mut list: Vec<(String, FileType)> = entries
             .into_iter()
@@ -75,7 +76,9 @@ fn run_ls(vfs: &mut Vfs, entries: Vec<(String, Node)>, do_long: bool, color: boo
             })
             .collect();
         list.sort_by(|(nx, lx), (ny, ly)| {
-            lx.sort_order().cmp(&ly.sort_order()).then_with(|| nx.cmp(ny))
+            lx.sort_order()
+                .cmp(&ly.sort_order())
+                .then_with(|| nx.cmp(ny))
         });
         let mut cols: Vec<usize> = vec![];
         let mut line_size = 0;
@@ -96,8 +99,7 @@ fn run_ls(vfs: &mut Vfs, entries: Vec<(String, Node)>, do_long: bool, color: boo
             print!("{}", colored_name);
             if x == cols.len() - 1 {
                 println!();
-            }
-            else {
+            } else {
                 (0..padding).for_each(|_| print!(" "));
             }
         });
@@ -145,8 +147,7 @@ pub(super) fn do_ls(state: &mut State, args: Args) {
                 .map(|e| (e.name, e.node)),
         );
         entries
-    }
-    else {
+    } else {
         // Listing a single file shows just that file.
         vec![(path.to_string(), target.node)]
     };

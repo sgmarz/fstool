@@ -36,12 +36,10 @@ pub(super) fn do_alias(state: &mut State, args: Args) {
         let alias = args[0];
         if state.aliases.remove(alias).is_some() {
             println!("{}: alias deleted.", alias);
-        }
-        else {
+        } else {
             println!("{}: alias not found", alias);
         }
-    }
-    else {
+    } else {
         let alias = args[0];
         let command = args[1..].join(" ");
         state.aliases.insert(alias.to_string(), command);

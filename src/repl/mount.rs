@@ -204,11 +204,9 @@ pub(super) fn do_umount(state: &mut State, args: Args) {
     if dirty {
         let do_save = if save {
             true
-        }
-        else if discard {
+        } else if discard {
             false
-        }
-        else {
+        } else {
             prompt_with("save changes to", &source)
         };
         if do_save {
@@ -216,8 +214,7 @@ pub(super) fn do_umount(state: &mut State, args: Args) {
                 println!("umount: {}: could not save: {}. Still mounted.", path, e);
                 return;
             }
-        }
-        else {
+        } else {
             println!("{}: unsaved changes discarded.", path);
         }
     }
