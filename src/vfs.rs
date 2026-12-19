@@ -1,13 +1,13 @@
 //! # Virtual File System Layer
 //! ## Overview
 //! The VFS stitches several opened file systems into one directory hierarchy.
-//! The image given on the command line is mounted at `/`; further images can
+//! The image given on the command line is mounted at `/`. Further images can
 //! be mounted on any directory with the `mount` command, hiding the
 //! directory's own contents until they are unmounted, just like Unix.
 //!
 //! Nodes are named by [`Node`], a (mount, inode) pair, so inode numbers from
 //! different file systems never collide. Paths are resolved here (following
-//! symbolic links and crossing mount points); the file systems themselves
+//! symbolic links and crossing mount points). The file systems themselves
 //! only ever see inode numbers and names.
 //!
 //! The VFS also enforces read-only mounts and tracks, per mount, whether
