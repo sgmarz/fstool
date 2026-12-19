@@ -136,7 +136,7 @@ pub fn parse(buf: &[u8]) -> Vec<RawEntry> {
     let mut chk = 0u8;
     let mut start = 0usize;
 
-    for (i, e) in buf.chunks_exact(SLOT).enumerate() {
+    for (i, e) in buf.as_chunks::<SLOT>().0.iter().enumerate() {
         if e[0] == 0 {
             break;
         }
@@ -387,13 +387,12 @@ pub fn build_entry_set(
 ) -> io::Result<Vec<[u8; SLOT]>> {
     let units = validate_name(name)?;
     let mut short_entry = *template;
-    if let Some((short, flags)) = short_only(name) {
-        if !existing.contains(&short) {
+    if let Some((short, flags)) = short_only(name)
+        && !existing.contains(&short) {
             short_entry[0..11].copy_from_slice(&short);
             short_entry[12] = flags;
             return Ok(vec![short_entry]);
         }
-    }
     let short = generate_short(name, existing)?;
     short_entry[0..11].copy_from_slice(&short);
     short_entry[12] = 0;

@@ -7,7 +7,7 @@ use super::State;
 
 pub(super) fn do_alias(state: &mut State, args: Args) {
     // If no arguments, print the aliases.
-    if args.len() == 0 {
+    if args.is_empty() {
         if state.aliases.is_empty() {
             println!("No aliases.");
             return;
@@ -34,7 +34,7 @@ pub(super) fn do_alias(state: &mut State, args: Args) {
     // If there is one, that signals to delete the given alias.
     else if args.len() == 1 {
         let alias = args[0];
-        if let Some(_) = state.aliases.remove(alias) {
+        if state.aliases.remove(alias).is_some() {
             println!("{}: alias deleted.", alias);
         }
         else {

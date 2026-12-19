@@ -202,11 +202,10 @@ impl FatFileSystem {
             ids: HashMap::new(),
             next_id: ROOT_INO + 1,
         };
-        if let Some(hint) = fs.read_fsinfo()?.map(|(_, next)| next) {
-            if fs.bpb.valid_cluster(hint) {
+        if let Some(hint) = fs.read_fsinfo()?.map(|(_, next)| next)
+            && fs.bpb.valid_cluster(hint) {
                 fs.next_free = hint;
             }
-        }
 
         let cs = fs.bpb.cluster_size();
         let mut root = FatNode::from_entry(&[0u8; SLOT], false, cs);
@@ -843,14 +842,12 @@ impl FileSystem for FatFileSystem {
         if let Some(d) = dst_listing
             .iter()
             .find(|e| dir::names_equal(&e.name, dst_name))
-        {
-            if d.id != src.id {
+            && d.id != src.id {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!("{}: File exists.", dst_name),
                 ));
             }
-        }
         let id = src.id;
         let is_dir = self.node(id)?.is_dir();
         if is_dir && src_dir != dst_dir {
@@ -897,8 +894,8 @@ impl FileSystem for FatFileSystem {
             node.dirty = false;
         }
 
-        if is_dir && src_dir != dst_dir {
-            if let Some(&c) = self.node(id)?.chain.first() {
+        if is_dir && src_dir != dst_dir
+            && let Some(&c) = self.node(id)?.chain.first() {
                 let parent = self.dir_cluster(dst_dir)?;
                 let off = self.bpb.cluster_offset(c) + SLOT as u64;
                 let mut e = [0u8; SLOT];
@@ -909,7 +906,6 @@ impl FileSystem for FatFileSystem {
                     self.image.write_at(off, &e)?;
                 }
             }
-        }
         let t = now();
         self.touch_dir(src_dir, t)?;
         if dst_dir != src_dir {
@@ -955,7 +951,7 @@ impl FileSystem for FatFileSystem {
         if buf.is_empty() {
             return Ok(0);
         }
-        let end = offset.checked_add(buf.len() as u64).unwrap_or(u64::MAX);
+        let end = offset.saturating_add(buf.len() as u64);
         if end > u32::MAX as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,

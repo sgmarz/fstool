@@ -74,7 +74,7 @@ fn parse_octal(s: &str) -> Result<u16, String> {
 ///
 /// Returns the same result as parse, which is the value wrapped in `Ok()` or
 /// the `Err()`.
-pub fn parse_size_string(string: &String) -> Result<u64, std::num::ParseIntError> {
+pub fn parse_size_string(string: &str) -> Result<u64, std::num::ParseIntError> {
     // See if we have a suffix first. This simplifies error checking since we can
     // safely slice the string to len() - 1 without worrying about overlapping
     // subtraction.

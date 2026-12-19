@@ -78,9 +78,9 @@ pub fn run_source(source: &Path, state: &mut State) -> io::Result<()> {
             source.to_path_buf()
         }
     };
-    let mut br = match File::open(&source) {
-        Ok(br) => BufReader::new(br),
-        Err(x) => return Err(x),
+    let mut br = {
+        let br = File::open(&source)?;
+        BufReader::new(br)
     };
     let mut buf = String::new();
     let mut line_no = 0_usize;

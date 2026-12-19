@@ -162,18 +162,18 @@ impl FileSystem for MinixFileSystem {
         let file_blocks = inode.get_blocks();
         let mut byte_at = 0;
         let mut block_data = vec![0u8; block_size as usize];
-        for &b in file_blocks[..consts::INDIRECT_ZONE as usize]
+        for &b in file_blocks[..consts::INDIRECT_ZONE]
             .iter()
             .filter(|&&b| b != 0)
         {
             if bytes_read >= bytes_to_read {
-                return Ok(bytes_read as u64);
+                return Ok(bytes_read);
             }
             byte_at += block_size;
             if byte_at <= offset {
                 continue;
             }
-            offset = offset % block_size;
+            offset %= block_size;
             self.read_zone(b, &mut block_data)?;
             let bytes_from_block = u64::min(block_size - offset, bytes_to_read - bytes_read);
             buffer[bytes_read as usize..((bytes_read + bytes_from_block) as usize)]
@@ -183,20 +183,20 @@ impl FileSystem for MinixFileSystem {
             bytes_read += bytes_from_block;
             offset = 0;
         }
-        let indirect_block = file_blocks[consts::INDIRECT_ZONE as usize];
+        let indirect_block = file_blocks[consts::INDIRECT_ZONE];
         if indirect_block != 0 {
             let pointers = get_indirect_zone(self, indirect_block)?
                 .into_iter()
                 .filter(|&b| b != 0);
             for b in pointers {
                 if bytes_read >= bytes_to_read {
-                    return Ok(bytes_read as u64);
+                    return Ok(bytes_read);
                 }
                 byte_at += block_size;
                 if byte_at <= offset {
                     continue;
                 }
-                offset = offset % block_size;
+                offset %= block_size;
                 self.read_zone(b as u64, &mut block_data)?;
                 let bytes_from_block = u64::min(block_size - offset, bytes_to_read - bytes_read);
                 buffer[(bytes_read as usize)..((bytes_read + bytes_from_block) as usize)]
@@ -207,7 +207,7 @@ impl FileSystem for MinixFileSystem {
                 offset = 0;
             }
         }
-        let dind_block = file_blocks[consts::DINDIRECT_ZONE as usize];
+        let dind_block = file_blocks[consts::DINDIRECT_ZONE];
         if dind_block != 0 {
             let indirect_pointers = get_indirect_zone(self, dind_block)?
                 .into_iter()
@@ -218,13 +218,13 @@ impl FileSystem for MinixFileSystem {
                     .filter(|&b| b != 0);
                 for b in pointers {
                     if bytes_read >= bytes_to_read {
-                        return Ok(bytes_read as u64);
+                        return Ok(bytes_read);
                     }
                     byte_at += block_size;
                     if byte_at <= offset {
                         continue;
                     }
-                    offset = offset % block_size;
+                    offset %= block_size;
                     self.read_zone(b as u64, &mut block_data)?;
                     let bytes_from_block =
                         u64::min(block_size - offset, bytes_to_read - bytes_read);
@@ -238,7 +238,7 @@ impl FileSystem for MinixFileSystem {
                 }
             }
         }
-        let tind_block = file_blocks[consts::TINDIRECT_ZONE as usize];
+        let tind_block = file_blocks[consts::TINDIRECT_ZONE];
         if tind_block != 0 {
             let dind_pointers = get_indirect_zone(self, tind_block)?
                 .into_iter()
@@ -253,13 +253,13 @@ impl FileSystem for MinixFileSystem {
                         .filter(|&b| b != 0);
                     for b in pointers {
                         if bytes_read >= bytes_to_read {
-                            return Ok(bytes_read as u64);
+                            return Ok(bytes_read);
                         }
                         byte_at += block_size;
                         if byte_at <= offset {
                             continue;
                         }
-                        offset = offset % block_size;
+                        offset %= block_size;
                         self.read_zone(b as u64, &mut block_data)?;
                         let bytes_from_block =
                             u64::min(block_size - offset, bytes_to_read - bytes_read);
@@ -274,7 +274,7 @@ impl FileSystem for MinixFileSystem {
                 }
             }
         }
-        Ok(bytes_read as u64)
+        Ok(bytes_read)
     }
 
     fn write_file(&mut self, inode_num: u64, offset: u64, buffer: &[u8]) -> io::Result<u64> {
@@ -328,7 +328,7 @@ impl FileSystem for MinixFileSystem {
         }
 
         // Direct blocks
-        for &b in file_blocks[..consts::INDIRECT_ZONE as usize]
+        for &b in file_blocks[..consts::INDIRECT_ZONE]
             .iter()
             .filter(|&&b| b != 0)
         {
@@ -336,7 +336,7 @@ impl FileSystem for MinixFileSystem {
         }
 
         // Single indirect
-        let ind_blk = file_blocks[consts::INDIRECT_ZONE as usize];
+        let ind_blk = file_blocks[consts::INDIRECT_ZONE];
         if ind_blk != 0 && bytes_written < buffer_len {
             let ptrs = get_indirect_zone(self, ind_blk)?;
             for b in ptrs.into_iter().filter(|&b| b != 0) {
@@ -345,7 +345,7 @@ impl FileSystem for MinixFileSystem {
         }
 
         // Double indirect
-        let dind_blk = file_blocks[consts::DINDIRECT_ZONE as usize];
+        let dind_blk = file_blocks[consts::DINDIRECT_ZONE];
         if dind_blk != 0 && bytes_written < buffer_len {
             let ind_ptrs = get_indirect_zone(self, dind_blk)?;
             for ind_b in ind_ptrs.into_iter().filter(|&b| b != 0) {
@@ -360,7 +360,7 @@ impl FileSystem for MinixFileSystem {
         }
 
         // Triple indirect
-        let tind_blk = file_blocks[consts::TINDIRECT_ZONE as usize];
+        let tind_blk = file_blocks[consts::TINDIRECT_ZONE];
         if tind_blk != 0 && bytes_written < buffer_len {
             let dind_ptrs = get_indirect_zone(self, tind_blk)?;
             for dind_b in dind_ptrs.into_iter().filter(|&b| b != 0) {
@@ -413,10 +413,10 @@ impl FileSystem for MinixFileSystem {
 
         // Each zone pointer is a u32 (4 bytes).
         let ptrs_per_block = (bsize / 4) as usize;
-        let n_direct = consts::INDIRECT_ZONE as usize;
+        let n_direct = consts::INDIRECT_ZONE;
 
-        let old_num_blocks = ((old_size + bsize - 1) / bsize) as usize;
-        let new_num_blocks = ((size + bsize - 1) / bsize) as usize;
+        let old_num_blocks = old_size.div_ceil(bsize) as usize;
+        let new_num_blocks = size.div_ceil(bsize) as usize;
 
         // Pre-computed zone-range boundaries (in linear block-index space).
         let ind_zone_start = n_direct;
@@ -460,12 +460,12 @@ impl FileSystem for MinixFileSystem {
                     // Allocate the pointer block if this is the very first
                     // indirect entry we're touching.
                     let ind_ptr_blk =
-                        { self.get_inode(inode_num)?.get_blocks()[consts::INDIRECT_ZONE as usize] };
+                        { self.get_inode(inode_num)?.get_blocks()[consts::INDIRECT_ZONE] };
                     let ind_ptr_blk = if ind_ptr_blk == 0 {
                         let nb = self.alloc_zone()?;
                         self.write_zone(nb, &zeros)?;
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
-                        blocks[consts::INDIRECT_ZONE as usize] = nb;
+                        blocks[consts::INDIRECT_ZONE] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                         nb
                     }
@@ -488,13 +488,13 @@ impl FileSystem for MinixFileSystem {
 
                     // Level 1: dind pointer block
                     let dind_ptr_blk = {
-                        self.get_inode(inode_num)?.get_blocks()[consts::DINDIRECT_ZONE as usize]
+                        self.get_inode(inode_num)?.get_blocks()[consts::DINDIRECT_ZONE]
                     };
                     let dind_ptr_blk = if dind_ptr_blk == 0 {
                         let nb = self.alloc_zone()?;
                         self.write_zone(nb, &zeros)?;
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
-                        blocks[consts::DINDIRECT_ZONE as usize] = nb;
+                        blocks[consts::DINDIRECT_ZONE] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                         nb
                     }
@@ -535,13 +535,13 @@ impl FileSystem for MinixFileSystem {
 
                     // Level 1: tind pointer block
                     let tind_ptr_blk = {
-                        self.get_inode(inode_num)?.get_blocks()[consts::TINDIRECT_ZONE as usize]
+                        self.get_inode(inode_num)?.get_blocks()[consts::TINDIRECT_ZONE]
                     };
                     let tind_ptr_blk = if tind_ptr_blk == 0 {
                         let nb = self.alloc_zone()?;
                         self.write_zone(nb, &zeros)?;
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
-                        blocks[consts::TINDIRECT_ZONE as usize] = nb;
+                        blocks[consts::TINDIRECT_ZONE] = nb;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                         nb
                     }
@@ -611,7 +611,7 @@ impl FileSystem for MinixFileSystem {
             // ---- 2. Single indirect ----
             if old_num_blocks > ind_zone_start {
                 let ind_ptr_blk =
-                    { self.get_inode(inode_num)?.get_blocks()[consts::INDIRECT_ZONE as usize] };
+                    { self.get_inode(inode_num)?.get_blocks()[consts::INDIRECT_ZONE] };
                 if ind_ptr_blk != 0 {
                     // Range of entries within the indirect block to free.
                     let entry_from = new_num_blocks
@@ -634,7 +634,7 @@ impl FileSystem for MinixFileSystem {
                     if new_num_blocks <= ind_zone_start {
                         let _ = self.free_zone(ind_ptr_blk);
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
-                        blocks[consts::INDIRECT_ZONE as usize] = 0;
+                        blocks[consts::INDIRECT_ZONE] = 0;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                     }
                 }
@@ -643,7 +643,7 @@ impl FileSystem for MinixFileSystem {
             // ---- 3. Double indirect ----
             if old_num_blocks > dind_zone_start {
                 let dind_ptr_blk =
-                    { self.get_inode(inode_num)?.get_blocks()[consts::DINDIRECT_ZONE as usize] };
+                    { self.get_inode(inode_num)?.get_blocks()[consts::DINDIRECT_ZONE] };
                 if dind_ptr_blk != 0 {
                     // Relative range within the dind address space.
                     let drel_from = new_num_blocks
@@ -654,7 +654,7 @@ impl FileSystem for MinixFileSystem {
 
                     // Which indirect pointer blocks are affected?
                     let ind_from = drel_from / ptrs_per_block;
-                    let ind_to = (drel_to + ptrs_per_block - 1) / ptrs_per_block;
+                    let ind_to = drel_to.div_ceil(ptrs_per_block);
 
                     let mut dind_buf = vec![0u8; bsz];
                     self.read_zone(dind_ptr_blk, &mut dind_buf)?;
@@ -704,7 +704,7 @@ impl FileSystem for MinixFileSystem {
                     if new_num_blocks <= dind_zone_start {
                         let _ = self.free_zone(dind_ptr_blk);
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
-                        blocks[consts::DINDIRECT_ZONE as usize] = 0;
+                        blocks[consts::DINDIRECT_ZONE] = 0;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                     }
                 }
@@ -713,7 +713,7 @@ impl FileSystem for MinixFileSystem {
             // ---- 4. Triple indirect ----
             if old_num_blocks > tind_zone_start {
                 let tind_ptr_blk =
-                    { self.get_inode(inode_num)?.get_blocks()[consts::TINDIRECT_ZONE as usize] };
+                    { self.get_inode(inode_num)?.get_blocks()[consts::TINDIRECT_ZONE] };
                 if tind_ptr_blk != 0 {
                     let ppb2 = ptrs_per_block * ptrs_per_block;
 
@@ -723,7 +723,7 @@ impl FileSystem for MinixFileSystem {
                     let trel_to = (old_num_blocks - tind_zone_start).min(ptrs_per_block * ppb2);
 
                     let dind_from = trel_from / ppb2;
-                    let dind_to = (trel_to + ppb2 - 1) / ppb2;
+                    let dind_to = trel_to.div_ceil(ppb2);
 
                     let mut tind_buf = vec![0u8; bsz];
                     self.read_zone(tind_ptr_blk, &mut tind_buf)?;
@@ -737,7 +737,7 @@ impl FileSystem for MinixFileSystem {
                             let drel_to = trel_to.min((dind_i + 1) * ppb2) - dind_i * ppb2;
 
                             let ind_from = drel_from / ptrs_per_block;
-                            let ind_to = (drel_to + ptrs_per_block - 1) / ptrs_per_block;
+                            let ind_to = drel_to.div_ceil(ptrs_per_block);
 
                             let mut dind_buf = vec![0u8; bsz];
                             self.read_zone(dind_ptr_blk, &mut dind_buf)?;
@@ -798,7 +798,7 @@ impl FileSystem for MinixFileSystem {
                     if new_num_blocks <= tind_zone_start {
                         let _ = self.free_zone(tind_ptr_blk);
                         let mut blocks = self.get_inode(inode_num)?.get_blocks();
-                        blocks[consts::TINDIRECT_ZONE as usize] = 0;
+                        blocks[consts::TINDIRECT_ZONE] = 0;
                         self.get_inode_mut(inode_num)?.set_blocks(&blocks);
                     }
                 }

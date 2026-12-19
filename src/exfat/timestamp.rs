@@ -32,27 +32,27 @@ pub struct ExfatTimestamp {
     pub utc_offset: i16,   // minutes east of UTC; i16::MIN = unknown
 }
 
-impl Into<u64> for ExfatTimestamp {
-    fn into(self) -> u64 {
-        let year = (self.year - 1980) as u64;
-        let month = self.month as u64;
-        let day = self.day as u64;
-        let hour = self.hour as u64;
-        let minute = self.minute as u64;
-        let second = (self.second / 2) as u64;
+impl From<ExfatTimestamp> for u64 {
+    fn from(val: ExfatTimestamp) -> Self {
+        let year = (val.year - 1980) as u64;
+        let month = val.month as u64;
+        let day = val.day as u64;
+        let hour = val.hour as u64;
+        let minute = val.minute as u64;
+        let second = (val.second / 2) as u64;
 
         (year << 25) | (month << 21) | (day << 16) | (hour << 11) | (minute << 5) | second
     }
 }
 
-impl Into<ExfatTimestamp> for u64 {
-    fn into(self) -> ExfatTimestamp {
-        let year = ((self >> 25) & 0x7F) as u16 + 1980;
-        let month = ((self >> 21) & 0x0F) as u8;
-        let day = ((self >> 16) & 0x1F) as u8;
-        let hour = ((self >> 11) & 0x1F) as u8;
-        let minute = ((self >> 5) & 0x3F) as u8;
-        let second = ((self & 0x1F) as u8) * 2;
+impl From<u64> for ExfatTimestamp {
+    fn from(val: u64) -> Self {
+        let year = ((val >> 25) & 0x7F) as u16 + 1980;
+        let month = ((val >> 21) & 0x0F) as u8;
+        let day = ((val >> 16) & 0x1F) as u8;
+        let hour = ((val >> 11) & 0x1F) as u8;
+        let minute = ((val >> 5) & 0x3F) as u8;
+        let second = ((val & 0x1F) as u8) * 2;
 
         ExfatTimestamp {
             year,

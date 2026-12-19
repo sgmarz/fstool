@@ -50,14 +50,13 @@ impl ExtFs {
                 ino
             )));
         }
-        if let Some(d) = expect_depth {
-            if d != depth {
+        if let Some(d) = expect_depth
+            && d != depth {
                 return Err(corrupt(format!(
                     "ext: inode {} has an inconsistent extent tree depth",
                     ino
                 )));
             }
-        }
         for i in 0..entries {
             let e = ENTRY + i * ENTRY;
             let lblk = le::u32_at(node, e) as u64;

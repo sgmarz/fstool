@@ -12,7 +12,7 @@ use crate::{
 };
 
 fn print_inode(inode: &dyn InodeOperations, entries: Option<usize>) {
-    println!("File type: {}", inode.get_file_type().to_string());
+    println!("File type: {}", inode.get_file_type());
     println!(
         "Mode     : {:03o} ({})",
         inode.get_mode(),
@@ -99,7 +99,7 @@ pub(super) fn do_istat(state: &mut State, args: Args) {
     let ino = match args[0].parse::<u64>() {
         Ok(n) => n,
         Err(_) => {
-            println!("{}: could not convert to number.", &args[0]);
+            println!("{}: could not convert to number.", args[0]);
             return;
         }
     };
@@ -132,7 +132,7 @@ pub(super) fn do_stat(state: &mut State, args: Args) {
 fn format_size(bytes: u64, human: bool) -> String {
     if !human {
         // Round up to the next 1 KiB boundary — same as GNU du.
-        return format!("{}", (bytes + 1023) / 1024);
+        return format!("{}", bytes.div_ceil(1024));
     }
     const STEPS: &[(u64, &str)] = &[
         (1 << 40, "T"),
@@ -225,7 +225,7 @@ fn du_item(
         depth == 0
     }
     else {
-        opts.max_depth.map_or(true, |d| depth <= d)
+        opts.max_depth.is_none_or(|d| depth <= d)
     };
 
     if within_depth && total >= opts.threshold {
@@ -239,7 +239,7 @@ fn du_item(
 pub(super) fn do_du(state: &mut State, args: Args) {
     // Split flags from path arguments
     let (flags, paths): (Vec<&str>, Vec<&str>) =
-        args.into_iter().partition(|x: &&&str| x.starts_with('-'));
+        args.iter().partition(|x: &&&str| x.starts_with('-'));
 
     // Flags
     let human_readable = flags.iter().any(|f| f.contains('h'));

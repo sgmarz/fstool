@@ -148,7 +148,7 @@ impl MainBootSector {
 
     /// Checks if the main boot sector is valid by verifying the OEM name and boot signature.
     pub fn is_valid(&self) -> bool {
-        self.oem_name.cmp(&consts::EXFAT_OEM_NAME) == Ordering::Equal
+        self.oem_name.cmp(consts::EXFAT_OEM_NAME) == Ordering::Equal
             && self.boot_signature == consts::BOOT_SIGNATURE
     }
 
@@ -231,7 +231,7 @@ impl std::fmt::Debug for MainBootSector {
         else {
             RED_CROSS
         };
-        let oem_good = if self.oem_name.cmp(&consts::EXFAT_OEM_NAME) == Ordering::Equal {
+        let oem_good = if self.oem_name.cmp(consts::EXFAT_OEM_NAME) == Ordering::Equal {
             GREEN_CHECKMARK
         }
         else {

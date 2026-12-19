@@ -41,17 +41,6 @@ impl Image {
         self.len
     }
 
-    /// Whether there are writes that have not been flushed.
-    pub fn is_dirty(&self) -> bool {
-        !self.dirty.is_empty()
-    }
-
-    /// Direct access to the underlying file. Bypasses the overlay; only use
-    /// this when there are no pending writes.
-    pub fn file_mut(&mut self) -> &mut File {
-        &mut self.file
-    }
-
     fn check_range(&self, offset: u64, len: usize) -> io::Result<()> {
         match offset.checked_add(len as u64) {
             Some(end) if end <= self.len => Ok(()),
@@ -159,11 +148,6 @@ impl Image {
         self.file.flush()?;
         self.file.sync_data()
     }
-
-    /// Forget every pending change.
-    pub fn discard(&mut self) {
-        self.dirty.clear();
-    }
 }
 
 /// Little-endian field helpers for drivers that keep on-disk structures as
@@ -178,19 +162,11 @@ pub mod le {
         u32::from_le_bytes(b[off..off + 4].try_into().unwrap())
     }
     #[inline]
-    pub fn u64_at(b: &[u8], off: usize) -> u64 {
-        u64::from_le_bytes(b[off..off + 8].try_into().unwrap())
-    }
-    #[inline]
     pub fn put_u16(b: &mut [u8], off: usize, v: u16) {
         b[off..off + 2].copy_from_slice(&v.to_le_bytes());
     }
     #[inline]
     pub fn put_u32(b: &mut [u8], off: usize, v: u32) {
         b[off..off + 4].copy_from_slice(&v.to_le_bytes());
-    }
-    #[inline]
-    pub fn put_u64(b: &mut [u8], off: usize, v: u64) {
-        b[off..off + 8].copy_from_slice(&v.to_le_bytes());
     }
 }

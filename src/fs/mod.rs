@@ -78,6 +78,7 @@ pub struct NewAttr {
 /// Metadata of a single file, directory, link, or node.
 pub trait InodeOperations {
     fn get_file_type(&self) -> FileType;
+    #[allow(dead_code)]
     fn set_file_type(&mut self, ft: FileType);
     fn get_mode(&self) -> u16;
     fn set_mode(&mut self, mode: u16);
@@ -105,6 +106,7 @@ pub trait InodeOperations {
 
 /// Bitmap-style allocation of inodes and blocks. This is an optional helper
 /// trait that drivers may use internally; the REPL only uses [`FsStats`].
+#[allow(dead_code)]
 pub trait SuperblockOperations {
     fn get_block_size(&self) -> u64;
     fn get_num_blocks(&self) -> AllocationData;

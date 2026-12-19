@@ -96,7 +96,7 @@ impl ExfatFileSystem {
             // < 256 MiB
             4
         }
-        else if size < 1 * 1024 * 1024 * 1024 {
+        else if size < 1024 * 1024 * 1024 {
             // < 1 GiB
             8
         }
@@ -143,7 +143,7 @@ impl ExfatFileSystem {
 
         // Pass 1 — estimate.
         let cc_est: u64 = (volume_length - fat_offset) / spc;
-        let fl_raw: u64 = ((cc_est + 2) * 4 + bps - 1) / bps; // ceil((cc+2)*4 / bps)
+        let fl_raw: u64 = ((cc_est + 2) * 4).div_ceil(bps); // ceil((cc+2)*4 / bps)
         let fat_length: u64 = align_up(fl_raw, spc); // align to cluster
 
         // Pass 2 — real cluster_count with actual FAT size.
@@ -153,7 +153,7 @@ impl ExfatFileSystem {
         // Pass 3 — verify fat_length is still large enough (edge case: extremely
         // small volumes where the FAT rounding consumed a measurable fraction).
         let fat_length: u64 = {
-            let needed = ((cluster_count + 2) * 4 + bps - 1) / bps;
+            let needed = ((cluster_count + 2) * 4).div_ceil(bps);
             if needed > fat_length {
                 align_up(needed, spc) // one extra cluster-group covers it
             }
@@ -183,14 +183,14 @@ impl ExfatFileSystem {
         //   [2+B+U]              Root directory  (one cluster, empty)
 
         let bitmap_start: u64 = consts::FIRST_DATA_CLUSTER as u64; // always 2
-        let bitmap_bytes: u64 = (cluster_count + 7) / 8; // 1 bit per cluster
-        let bitmap_clusters: u64 = (bitmap_bytes + cluster_size - 1) / cluster_size;
+        let bitmap_bytes: u64 = cluster_count.div_ceil(8); // 1 bit per cluster
+        let bitmap_clusters: u64 = bitmap_bytes.div_ceil(cluster_size);
 
         let upcase_data: Vec<u8> = generate_upcase_table();
         let upcase_crc: u32 = crc32(&upcase_data);
         let upcase_bytes: u64 = upcase_data.len() as u64; // 131 072
         let upcase_start: u64 = bitmap_start + bitmap_clusters;
-        let upcase_clusters: u64 = (upcase_bytes + cluster_size - 1) / cluster_size;
+        let upcase_clusters: u64 = upcase_bytes.div_ceil(cluster_size);
 
         let root_start: u64 = upcase_start + upcase_clusters;
         let used_clusters: u64 = bitmap_clusters + upcase_clusters + 1; // +1 for root
@@ -215,14 +215,16 @@ impl ExfatFileSystem {
             b.wrapping_add(now.timestamp_subsec_nanos() as u64) as u32
         };
 
-        let mut mbs = MainBootSector::default();
-        mbs.volume_length = volume_length;
-        mbs.fat_offset = fat_offset as u32;
-        mbs.fat_length = fat_length as u32;
-        mbs.cluster_heap_offset = cluster_heap_offset as u32;
-        mbs.cluster_count = cluster_count as u32;
-        mbs.root_directory_cluster = root_start as u32;
-        mbs.volume_serial_number = serial;
+        let mut mbs = MainBootSector {
+            volume_length,
+            fat_offset: fat_offset as u32,
+            fat_length: fat_length as u32,
+            cluster_heap_offset: cluster_heap_offset as u32,
+            cluster_count: cluster_count as u32,
+            root_directory_cluster: root_start as u32,
+            volume_serial_number: serial,
+            ..Default::default()
+        };
         mbs.bytes_per_sector_shift = consts::MAIN_SECTOR_SHIFT as u8; // log2(512) = 9
         mbs.sectors_per_cluster_shift = spc.trailing_zeros() as u8;
         mbs.percent_in_use = percent_in_use;

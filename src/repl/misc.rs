@@ -19,7 +19,7 @@ pub(super) fn do_uid(state: &mut State, args: Args) {
     let uid_result = match args[0].parse::<u32>() {
         Ok(u) => u,
         Err(_) => {
-            println!("{}: could not convert UID to number.", &args[0]);
+            println!("{}: could not convert UID to number.", args[0]);
             return;
         }
     };
@@ -34,7 +34,7 @@ pub(super) fn do_gid(state: &mut State, args: Args) {
     let gid_result = match args[0].parse::<u32>() {
         Ok(g) => g,
         Err(_) => {
-            println!("{}: could not convert GID to number.", &args[0]);
+            println!("{}: could not convert GID to number.", args[0]);
             return;
         }
     };
@@ -46,7 +46,7 @@ pub(super) fn do_umask(state: &mut State, args: Args) {
         println!("{:<03o}", state.umask);
         return;
     }
-    let mask_result = match u16::from_str_radix(&args[0], 8) {
+    let mask_result = match u16::from_str_radix(args[0], 8) {
         Ok(m) if m & !0o777 != 0 => {
             println!(
                 "umask: invalid mask: {:o}. Mask must be an octal number.",
@@ -58,7 +58,7 @@ pub(super) fn do_umask(state: &mut State, args: Args) {
         Err(_) => {
             println!(
                 "umask: invalid mask: {}. Must be an octal number.",
-                &args[0]
+                args[0]
             );
             return;
         }

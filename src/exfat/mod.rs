@@ -46,8 +46,8 @@ impl ExfatFileSystem {
             stream.seek(SeekFrom::Start(offset))?;
             stream.read_exact(&mut buffer)?;
             buffer
-                .chunks_exact(4)
-                .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()))
+                .as_chunks::<4>().0.iter()
+                .map(|chunk| u32::from_le_bytes(*chunk))
                 .collect::<Vec<u32>>()
         };
         let bitmap = {
@@ -63,7 +63,7 @@ impl ExfatFileSystem {
                 let start = mbs.cluster_byte_offset(current_cluster);
                 stream.seek(SeekFrom::Start(start))?;
                 stream.read_exact(&mut cluster)?;
-                for entry in cluster.chunks_exact(32) {
+                for entry in cluster.as_chunks::<32>().0 {
                     if entry[0] == consts::TYPE_ALLOC_BITMAP {
                         // Found it! Read the bitmap into map and map_size
                         break 'bitmapouter entry::AllocBitmapEntry::from_bytes(entry);
@@ -72,7 +72,7 @@ impl ExfatFileSystem {
                 current_cluster = fat[current_cluster as usize];
             };
             let cluster_count = mbs.cluster_count as usize;
-            let bitmap_calc_size = (cluster_count + 7) / 8;
+            let bitmap_calc_size = cluster_count.div_ceil(8);
             let map_size = bitmap_entry.get_data_length() as usize;
             debug_assert!(bitmap_calc_size == map_size);
             // Read the bitmap cluster(s)

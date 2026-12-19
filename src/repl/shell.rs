@@ -29,8 +29,8 @@ pub(super) fn do_shell(_state: &mut State, args: Args) {
     // themselves are not included in the final argument.
     'outer: while i < args.len() {
         let arg = &args[i];
-        if arg.starts_with("\"") {
-            let mut combined = arg[1..].to_string();
+        if let Some(stripped) = arg.strip_prefix('"') {
+            let mut combined = stripped.to_string();
             if arg.ends_with("\"") && arg.len() > 1 {
                 combined.pop();
                 cmd_args.push(combined);
@@ -54,7 +54,7 @@ pub(super) fn do_shell(_state: &mut State, args: Args) {
         cmd_args.push(arg.to_string());
         i += 1;
     }
-    match Command::new(&cmd).args(cmd_args).spawn() {
+    match Command::new(cmd).args(cmd_args).spawn() {
         Ok(mut child) => {
             if let Err(x) = child.wait() {
                 println!("{}: {}", cmd, x);
@@ -168,10 +168,7 @@ pub(super) fn do_source(state: &mut State, args: Args) {
         return;
     }
     let path = Path::new(&args[0]);
-    match run_source(&path, state) {
-        Err(e) => {
-            eprintln!("{}: {}", path.display(), e);
-        }
-        _ => {}
+    if let Err(e) = run_source(path, state) {
+        eprintln!("{}: {}", path.display(), e);
     }
 }

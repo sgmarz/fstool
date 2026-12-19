@@ -64,15 +64,6 @@ impl FatKind {
         }
     }
 
-    /// The value marking a bad cluster.
-    pub fn bad(&self) -> u32 {
-        match self {
-            FatKind::Fat12 => 0xFF7,
-            FatKind::Fat16 => 0xFFF7,
-            FatKind::Fat32 => 0x0FFF_FFF7,
-        }
-    }
-
     /// Number of bytes needed to store `entries` FAT entries.
     pub fn fat_bytes(&self, entries: u64) -> u64 {
         match self {
@@ -91,7 +82,6 @@ pub struct Bpb {
     pub reserved_sectors: u64,
     pub num_fats: u64,
     pub root_entries: u64,
-    pub total_sectors: u64,
     /// Size of one FAT in sectors.
     pub fat_sectors: u64,
     /// First cluster of the root directory (FAT32 only).
@@ -202,7 +192,6 @@ impl Bpb {
             reserved_sectors,
             num_fats,
             root_entries,
-            total_sectors,
             fat_sectors,
             root_cluster,
             fsinfo_sector,

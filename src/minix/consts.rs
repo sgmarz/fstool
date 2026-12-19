@@ -26,6 +26,4 @@ pub const DEFAULT_DISK_VERSION: u8 = 0;
 
 pub const MINIX_MAGIC: u16 = 0x4d5a;
 
-pub const MAX_SYMLINK_SIZE: usize = 64;
-
 pub const CACHE_LINES: usize = 20;

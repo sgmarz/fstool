@@ -13,12 +13,12 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::slice::from_raw_parts_mut;
 
 pub(super) fn buildfs(mut fs: MinixFileSystem) -> io::Result<MinixFileSystem> {
-    let num_inodes = (fs.superblock.num_inodes as usize + 7) / 8;
+    let num_inodes = (fs.superblock.num_inodes as usize).div_ceil(8);
     let mut inode_bitmap = vec![0; num_inodes];
     fs.stream
         .seek(SeekFrom::Start(2 * fs.superblock.block_size as u64))?;
     fs.stream.read_exact(&mut inode_bitmap)?;
-    let num_zones = (fs.superblock.num_zones as usize + 7) / 8;
+    let num_zones = (fs.superblock.num_zones as usize).div_ceil(8);
     let mut zone_bitmap = vec![0; num_zones];
     fs.stream.seek(SeekFrom::Start(
         (2 + fs.superblock.imap_blocks as u64) * fs.superblock.block_size as u64,

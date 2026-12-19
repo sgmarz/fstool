@@ -36,15 +36,14 @@ impl FileMap {
         self.runs.sort_by_key(|r| r.lblk);
         let mut out: Vec<Run> = Vec::with_capacity(self.runs.len());
         for r in self.runs.drain(..) {
-            if let Some(last) = out.last_mut() {
-                if last.lblk + last.len == r.lblk
+            if let Some(last) = out.last_mut()
+                && last.lblk + last.len == r.lblk
                     && last.pblk + last.len == r.pblk
                     && last.uninit == r.uninit
                 {
                     last.len += r.len;
                     continue;
                 }
-            }
             out.push(r);
         }
         self.runs = out;

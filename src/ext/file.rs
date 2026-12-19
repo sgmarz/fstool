@@ -150,10 +150,10 @@ impl ExtFs {
         let start = u64::max(offset, l * bs);
         let stop = u64::min(end, (l + count) * bs);
         if fresh {
-            if start % bs != 0 {
+            if !start.is_multiple_of(bs) {
                 self.img.zero(p * bs, bs)?;
             }
-            if stop % bs != 0 && (stop / bs != start / bs || start % bs == 0) {
+            if !stop.is_multiple_of(bs) && (stop / bs != start / bs || start.is_multiple_of(bs)) {
                 self.img.zero((p + (stop / bs - l)) * bs, bs)?;
             }
         }
@@ -331,7 +331,7 @@ impl ExtFs {
                 }
                 self.store_map(ino, &old_meta, map.clone())?;
             }
-            if size % bs != 0 {
+            if !size.is_multiple_of(bs) {
                 self.zero_in_block(&map, size / bs, size % bs, bs)?;
             }
         } else if size > old {

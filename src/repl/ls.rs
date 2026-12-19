@@ -101,7 +101,7 @@ fn run_ls(vfs: &mut Vfs, entries: Vec<(String, Node)>, do_long: bool, color: boo
                 (0..padding).for_each(|_| print!(" "));
             }
         });
-        if cols.len() > 0 && list.len() % cols.len() != 0 {
+        if !cols.is_empty() && !list.len().is_multiple_of(cols.len()) {
             println!();
         }
     }

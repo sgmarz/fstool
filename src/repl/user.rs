@@ -53,7 +53,7 @@ fn prompt(rl_editor: &mut Editor<State, FileHistory>) -> bool {
     let state = rl_editor.helper().unwrap();
     let mut prompt = format!("{}:/", state.filename.display());
     if !state.cwd.is_empty() {
-        prompt += format!("{}", state.cwd.join("/")).as_str();
+        prompt += state.cwd.join("/").to_string().as_str();
     }
     prompt += "$ ";
     match rl_editor.readline(&prompt) {

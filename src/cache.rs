@@ -8,6 +8,7 @@ use crate::minix::consts;
 
 // Policy for non-dirty block eviction. This is only used
 // when the cache is full and we need to insert a new block.
+#[allow(dead_code)]
 pub enum CachePolicy {
     Lfu,  // Least Frequently Used
     Lru,  // Least Recently Used
@@ -15,6 +16,7 @@ pub enum CachePolicy {
     Stop, // Stop caching when full, return error on insert
 }
 
+#[allow(dead_code)]
 pub struct BlockCache {
     cache: HashMap<u64, CachedBlock>,
     private: usize,
@@ -82,6 +84,7 @@ impl BlockCache {
         self.cache.iter().filter(|(_, x)| x.dirty).for_each(f);
     }
 
+    #[allow(dead_code)]
     pub fn clean_all(&mut self) {
         self.cache.iter_mut().for_each(|(_, x)| x.dirty = false);
     }

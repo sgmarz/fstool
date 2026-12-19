@@ -30,7 +30,7 @@ pub(in crate::minix) fn get_indirect_zone(
     fs.read_zone(zone, &mut buf)?;
 
     Ok(buf
-        .chunks_exact(consts::ZONE_POINTER_BYTES as usize)
+        .as_chunks::<{ consts::ZONE_POINTER_BYTES }>().0.iter()
         .map(|chunk| chunk.iter().rfold(0, |acc, &b| (acc << 8) | b as u32))
         .collect())
 }

@@ -57,14 +57,14 @@ impl<'a> Superblock {
     {
         stream.seek(io::SeekFrom::Start(BOOT_BLOCK_BYTES))?;
         let mut superblock = Superblock::new();
-        let mut superblock_buffer = unsafe {
+        let superblock_buffer = unsafe {
             from_raw_parts_mut(
                 (&mut superblock as *mut Superblock) as *mut u8,
                 SUPERBLOCK_BYTES as usize,
             )
         };
 
-        stream.read_exact(&mut superblock_buffer)?;
+        stream.read_exact(superblock_buffer)?;
 
         Ok(superblock)
     }

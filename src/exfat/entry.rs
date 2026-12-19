@@ -37,13 +37,13 @@ impl AllocBitmapEntry {
     }
 
     pub fn get_first_cluster(&self) -> u32 {
-        let first_cluster = self.first_cluster;
-        first_cluster
+        
+        self.first_cluster
     }
 
     pub fn get_data_length(&self) -> u64 {
-        let data_length = self.data_length;
-        data_length
+        
+        self.data_length
     }
 }
 

@@ -119,8 +119,7 @@ fn make_filesystem(file: &mut fs::File, size: u64) -> io::Result<()> {
     // Block size check was moved into individual make_filesystem functions because
     // some file systems, such as ExFAT have a smaller block size (512).
     if size & (DEFAULT_BLOCK_SIZE as u64 - 1) != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
+        return Err(io::Error::other(
             "file size is not a multiple of the block size",
         ));
     }
@@ -131,11 +130,10 @@ fn make_filesystem(file: &mut fs::File, size: u64) -> io::Result<()> {
     // large.
     let num_inodes = num_blocks / 3;
     let imap_blocks =
-        ((num_inodes + DEFAULT_BLOCK_SIZE as u32 * 8 - 1) / (DEFAULT_BLOCK_SIZE as u32 * 8)) as u32;
+        num_inodes.div_ceil(DEFAULT_BLOCK_SIZE as u32 * 8);
     let zmap_blocks =
-        ((num_blocks + DEFAULT_BLOCK_SIZE as u32 * 8 - 1) / (DEFAULT_BLOCK_SIZE as u32 * 8)) as u32;
-    let inode_blocks = (num_inodes * INODE_BYTES as u32 + DEFAULT_BLOCK_SIZE as u32 - 1)
-        / DEFAULT_BLOCK_SIZE as u32;
+        num_blocks.div_ceil(DEFAULT_BLOCK_SIZE as u32 * 8);
+    let inode_blocks = (num_inodes * INODE_BYTES as u32).div_ceil(DEFAULT_BLOCK_SIZE as u32);
     // 1 block for boot, 1 block for superblock, then the imap and zmap blocks, then the inode blocks
     let first_data_zone = 2 + imap_blocks + zmap_blocks + inode_blocks;
 

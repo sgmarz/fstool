@@ -12,7 +12,7 @@ File systems are plug-ins (see [Adding a File System](#adding-a-file-system)). R
 | `ext2`, `ext3`, `ext4` | yes | yes | yes | See [ext limitations](#ext234-limitations). |
 | `fat`, `fat12`, `fat16`, `fat32`, `vfat` | yes | yes | yes | Long file names. `fat`/`vfat` picks FAT12/16/32 by size. No symlinks, hard links, devices, owners. |
 | `exfat` | no | no | yes | In progress. |
-| `mzfat` | no | no | partial | In progress. |
+| `mzfat` | yes | yes | yes | A simple FAT for teaching, with UNIX file types (symlinks, devices, FIFOs, sockets) and owners. No hard links. Specification: [MZFAT.adoc](MZFAT.adoc); checker: `tools/mzcheck.py`. |
 
 The file system type of an image is detected automatically when it is opened.
 

@@ -171,18 +171,7 @@ pub(super) fn do_hexdump(state: &mut State, args: Args) {
         return;
     }
     let (start, finish, name) = if args.len() > 1 {
-        let start_finish = args[0].split_once('-');
-        if start_finish.is_none() {
-            if let Ok(bytes) = args[0].parse::<u64>() {
-                (0, bytes, args[1])
-            }
-            else {
-                println!("{}: could not parse start or finish.", args[0]);
-                return;
-            }
-        }
-        else {
-            let (start, finish) = start_finish.unwrap();
+        if let Some((start, finish)) = args[0].split_once('-') {
             match (start.parse::<u64>(), finish.parse::<u64>()) {
                 (Ok(s), Ok(f)) => (s, f, args[1]),
                 (Ok(s), Err(_)) => (s, s + MAX_SIZE, args[1]),
@@ -193,6 +182,13 @@ pub(super) fn do_hexdump(state: &mut State, args: Args) {
                 }
             }
         }
+        else if let Ok(bytes) = args[0].parse::<u64>() {
+            (0, bytes, args[1])
+        }
+        else {
+            println!("{}: could not parse start or finish.", args[0]);
+            return;
+        }
     }
     else {
         (0, MAX_SIZE, args[0])
@@ -202,7 +198,7 @@ pub(super) fn do_hexdump(state: &mut State, args: Args) {
     };
     let finish = u64::min(finish, file_size);
     let size = finish.saturating_sub(start);
-    let mut buffer = vec![0u8; NUM_BYTES_PER_LINE];
+    let mut buffer = [0u8; NUM_BYTES_PER_LINE];
     let mut done = 0u64;
     while done < size {
         let offset = start + done;
@@ -241,7 +237,7 @@ fn hex_dump_line(line_offset: u64, buffer: &[u8]) {
     let to_printable = |baddr: &u8| {
         match *baddr {
             b if b.is_ascii_graphic() => b as char,
-            b if b == b' ' => ' ',
+            b' ' => ' ',
             _ => '.',
         }
     };

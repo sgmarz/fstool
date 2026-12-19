@@ -166,6 +166,8 @@ pub fn align_up(value: u64, align: u64) -> u64 {
 mod args;
 mod bitmap;
 mod cache;
+// exFAT is a work in progress: much of its on-disk model is not used yet.
+#[allow(dead_code)]
 mod exfat;
 mod ext;
 mod fat;

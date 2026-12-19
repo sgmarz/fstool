@@ -3,7 +3,6 @@
 //! © Stephen Marz
 //! 8 June 2026
 use super::stat;
-use std::string::ToString;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum FileType {
@@ -28,9 +27,9 @@ impl FileType {
     }
 }
 
-impl Into<u16> for FileType {
-    fn into(self) -> u16 {
-        match self {
+impl From<FileType> for u16 {
+    fn from(val: FileType) -> Self {
+        match val {
             FileType::Regular => stat::S_IFREG,
             FileType::Directory => stat::S_IFDIR,
             FileType::Symlink => stat::S_IFLNK,
@@ -43,9 +42,9 @@ impl Into<u16> for FileType {
     }
 }
 
-impl Into<FileType> for u16 {
-    fn into(self) -> FileType {
-        match self & stat::S_IFMT {
+impl From<u16> for FileType {
+    fn from(val: u16) -> Self {
+        match val & stat::S_IFMT {
             stat::S_IFREG => FileType::Regular,
             stat::S_IFDIR => FileType::Directory,
             stat::S_IFLNK => FileType::Symlink,
@@ -58,17 +57,18 @@ impl Into<FileType> for u16 {
     }
 }
 
-impl ToString for FileType {
-    fn to_string(&self) -> String {
-        match self {
-            FileType::Regular => "Regular".to_string(),
-            FileType::Directory => "Directory".to_string(),
-            FileType::Symlink => "Symlink".to_string(),
-            FileType::BlockDevice => "Block Device".to_string(),
-            FileType::CharacterDevice => "Character Device".to_string(),
-            FileType::Fifo => "FIFO".to_string(),
-            FileType::Socket => "Socket".to_string(),
-            FileType::Invalid => "Invalid".to_string(),
-        }
+impl std::fmt::Display for FileType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            FileType::Regular => "Regular",
+            FileType::Directory => "Directory",
+            FileType::Symlink => "Symlink",
+            FileType::BlockDevice => "Block Device",
+            FileType::CharacterDevice => "Character Device",
+            FileType::Fifo => "FIFO",
+            FileType::Socket => "Socket",
+            FileType::Invalid => "Invalid",
+        };
+        f.write_str(s)
     }
 }
