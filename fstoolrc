@@ -17,6 +17,16 @@ alias @ alias
 @ l ls
 @ # pwd
 @ % exec
+
+# Set creation uid/gid and mask.
 uid 1000
 gid 1003
 umask 022
+
+# For security, we don't read /etc/passwd or /etc/group. Instead, we
+# can build our own tables using ualias (user alias) and galias (group alias).
+ualias 0 root
+ualias 1000 smarz
+
+galias 0 root
+galias 1003 gumby

@@ -24,6 +24,8 @@ pub struct State {
     pub gid: u32,
     pub umask: u16,
     pub aliases: HashMap<String, String>,
+    pub ualias: HashMap<u32, String>,
+    pub galias: HashMap<u32, String>,
 }
 
 impl State {
@@ -47,6 +49,8 @@ impl State {
             gid,
             umask,
             aliases: HashMap::new(),
+            ualias: HashMap::new(),
+            galias: HashMap::new(),
         }));
         Ok(rl_editor)
     }

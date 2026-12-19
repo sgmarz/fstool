@@ -3,18 +3,40 @@
 //! © Stephen Marz
 //! 8 June 2026
 use super::{Args, State};
-use crate::{
-    fs::FileType,
-    stat::make_combined_list,
-    terminal,
-    vfs::{Node, Vfs},
-};
+use crate::{fs::FileType, stat::make_combined_list, terminal, vfs::Node};
+use std::collections::HashMap;
 
 const MAX_LINE_SIZE: usize = 25;
 const COLUMN_SPACING: usize = 3;
 
+/// Look up the alias for `id` in `aliases`, falling back to the number itself.
+pub fn alias_or_id(aliases: &HashMap<u32, String>, id: u32) -> String {
+    aliases.get(&id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+/// The reverse of [`alias_or_id`]: turn `s` into an id, either by finding an
+/// alias named `s` or by parsing `s` as a number. As with GNU chown, a
+/// matching name wins over a numeric reading.
+pub fn id_from_alias(aliases: &HashMap<u32, String>, s: &str) -> Option<u32> {
+    aliases
+        .iter()
+        .find_map(|(id, name)| (name == s).then_some(*id))
+        .or_else(|| s.parse().ok())
+}
+
 /// Format one line of `ls -l` output for `node`.
-fn long_line(vfs: &mut Vfs, name: &str, node: Node, color: bool) -> Option<(String, FileType)> {
+fn long_line(state: &mut State, name: &str, node: Node, color: bool) -> Option<(String, FileType)> {
+    // Borrow the fields separately rather than through `State::vfs()`: a
+    // `&mut self` method would lock all of `state` for as long as `inode`
+    // lives, so the alias maps could not be read alongside it.
+    let State {
+        vfs,
+        ualias,
+        galias,
+        ..
+    } = state;
+    let vfs = vfs.get_mut();
+
     let symlink_target = match vfs.ftype(node) {
         Ok(FileType::Symlink) => vfs.read_symlink(node).ok(),
         _ => None,
@@ -35,11 +57,11 @@ fn long_line(vfs: &mut Vfs, name: &str, node: Node, color: bool) -> Option<(Stri
         _ => format!("{}", inode.get_size()),
     };
     let mut line = format!(
-        "{}  {:<5}  {:<4}  {:<4}  {:<9}  {:>5}  {}",
+        "{}  {:<5}  {:<6} {:<6}  {:<9}  {:>5}  {}",
         make_combined_list(inode),
         inode.get_nlinks(),
-        inode.get_uid(),
-        inode.get_gid(),
+        alias_or_id(ualias, inode.get_uid()),
+        alias_or_id(galias, inode.get_gid()),
         size_field,
         node.ino,
         mk_string(name, ftype, color)
@@ -50,13 +72,13 @@ fn long_line(vfs: &mut Vfs, name: &str, node: Node, color: bool) -> Option<(Stri
     Some((line, ftype))
 }
 
-fn run_ls(vfs: &mut Vfs, entries: Vec<(String, Node)>, do_long: bool, color: bool) {
+fn run_ls(state: &mut State, entries: Vec<(String, Node)>, do_long: bool, color: bool) {
     if do_long {
         let mut list: Vec<(String, String, FileType)> = vec![];
-        println!("Access      Links  UID   GID   Bytes      Inode  Name");
-        println!("~~~~~~~~~~  ~~~~~  ~~~   ~~~   ~~~~~      ~~~~~  ~~~~");
+        println!("Access      Links  User   Group   Bytes      Inode  Name");
+        println!("~~~~~~~~~~  ~~~~~  ~~~~   ~~~~~   ~~~~~      ~~~~~  ~~~~");
         for (name, node) in entries {
-            if let Some((line, ftype)) = long_line(vfs, &name, node, color) {
+            if let Some((line, ftype)) = long_line(state, &name, node, color) {
                 list.push((name, line, ftype));
             }
         }
@@ -71,7 +93,7 @@ fn run_ls(vfs: &mut Vfs, entries: Vec<(String, Node)>, do_long: bool, color: boo
         let mut list: Vec<(String, FileType)> = entries
             .into_iter()
             .map(|(name, node)| {
-                let ftype = vfs.ftype(node).unwrap_or(FileType::Invalid);
+                let ftype = state.vfs().ftype(node).unwrap_or(FileType::Invalid);
                 (name, ftype)
             })
             .collect();
@@ -151,7 +173,7 @@ pub(super) fn do_ls(state: &mut State, args: Args) {
         // Listing a single file shows just that file.
         vec![(path.to_string(), target.node)]
     };
-    run_ls(state.vfs(), entries, long, color);
+    run_ls(state, entries, long, color);
 }
 
 pub fn mk_string(s: &str, file_type: FileType, color: bool) -> String {

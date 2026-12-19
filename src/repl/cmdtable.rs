@@ -205,10 +205,34 @@ pub const COMMAND_TABLE: &[Command] = &[
         super::misc::do_uid,
     ),
     Command::new(
+        "ualias",
+        "Alias a UID with a user name.",
+        "<uid> [name]",
+        super::misc::do_ualias,
+    ),
+    Command::new(
+        "users",
+        "List the UID/user alias table.",
+        "NONE",
+        super::misc::do_users,
+    ),
+    Command::new(
         "gid",
         "Get/set the group ID for new files and directories.",
         "[gid]",
         super::misc::do_gid,
+    ),
+    Command::new(
+        "galias",
+        "Alias a GID with a user name.",
+        "<gid> [name]",
+        super::misc::do_galias,
+    ),
+    Command::new(
+        "groups",
+        "List the GID/group alias table.",
+        "NONE",
+        super::misc::do_groups,
     ),
     Command::new(
         "echo",

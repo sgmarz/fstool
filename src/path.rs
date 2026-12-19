@@ -1,11 +1,10 @@
-//! Path manipulation utilities.
-//!
+//! # Path manipulation utilities.
+//! ## Overview
 //! These functions operate purely on path strings. Resolving a path against
 //! the mounted file systems (following symbolic links and crossing mount
 //! points) is done by [`crate::vfs::Vfs::resolve`].
-//!
-//! © Stephen Marz
-//! 8 June 2026
+//! ## Authors
+//! © Stephen Marz - 8 June 2026
 use std::path::{Component, Path, PathBuf};
 
 /// Render `path` as a Unix-style string, always using `/` as the separator.

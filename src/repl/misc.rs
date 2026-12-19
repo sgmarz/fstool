@@ -2,7 +2,7 @@
 //!
 //! © Stephen Marz
 //! 8 June 2026
-use super::{Args, State};
+use super::{Args, State, ls::id_from_alias};
 use crate::{
     fs::FileType,
     stat,
@@ -10,6 +10,82 @@ use crate::{
 };
 use chrono::Local;
 use std::io;
+
+pub(super) fn do_users(state: &mut State, _args: Args) {
+    if state.ualias.is_empty() {
+        println!("No user aliases found.");
+        return;
+    }
+    let mut a = state.ualias.iter().collect::<Vec<(&u32, &String)>>();
+    a.sort();
+    println!("User Aliases\n~~~~~~~~~~~~");
+    for (uid, name) in a {
+        println!("   {:<4} -> {}", uid, name);
+    }
+}
+
+pub(super) fn do_groups(state: &mut State, _args: Args) {
+    if state.galias.is_empty() {
+        println!("No group aliases found.");
+        return;
+    }
+    let mut a = state.galias.iter().collect::<Vec<(&u32, &String)>>();
+    a.sort();
+    println!("Group Aliases\n~~~~~~~~~~~~~");
+    for (gid, name) in a {
+        println!("   {:<4} -> {}", gid, name);
+    }
+}
+
+pub(super) fn do_ualias(state: &mut State, args: Args) {
+    if args.is_empty() {
+        println!("Usage: ualias <uid> [name]");
+        println!("   Empty [name] will delete the alias.");
+        return;
+    }
+    let uid_result = match args[0].parse::<u32>() {
+        Ok(u) => u,
+        Err(_) => {
+            println!("{}: could not convert UID to number.", args[0]);
+            return;
+        }
+    };
+    if args.len() == 1 {
+        if let Some(v) = state.ualias.get(&uid_result) {
+            println!("{} -> '{}'", uid_result, v);
+        } else {
+            println!("{}: UID not found in alias list.", uid_result);
+        }
+        return;
+    }
+    let s = String::from(args[1]);
+    state.ualias.insert(uid_result, s);
+}
+
+pub(super) fn do_galias(state: &mut State, args: Args) {
+    if args.is_empty() {
+        println!("Usage: galias <gid> [name]");
+        println!("   Empty [name] will delete the alias.");
+        return;
+    }
+    let gid_result = match args[0].parse::<u32>() {
+        Ok(u) => u,
+        Err(_) => {
+            println!("{}: could not convert GID to number.", args[0]);
+            return;
+        }
+    };
+    if args.len() == 1 {
+        if let Some(v) = state.galias.remove(&gid_result) {
+            println!("{} -> {}: Alias deleted.", gid_result, v);
+        } else {
+            println!("{}: GID not found in alias list.", gid_result);
+        }
+        return;
+    }
+    let s = String::from(args[1]);
+    state.galias.insert(gid_result, s);
+}
 
 pub(super) fn do_uid(state: &mut State, args: Args) {
     if args.is_empty() {
@@ -213,19 +289,19 @@ pub(super) fn do_chown(state: &mut State, args: Args) {
         return;
     }
     let owner_str = owner_group[0];
-    let owner_result = match owner_str.parse::<u32>() {
-        Ok(o) => o,
-        Err(_) => {
-            println!("{}: could not convert owner to number.", owner_str);
+    let owner_result = match id_from_alias(&state.ualias, owner_str) {
+        Some(o) => o,
+        None => {
+            println!("{}: not a UID or user alias.", owner_str);
             return;
         }
     };
     let group_result = match owner_group.get(1) {
         None => None,
-        Some(group) => match group.parse::<u32>() {
-            Ok(g) => Some(g),
-            Err(_) => {
-                println!("{}: could not convert group to number.", group);
+        Some(group) => match id_from_alias(&state.galias, group) {
+            Some(g) => Some(g),
+            None => {
+                println!("{}: not a GID or group alias.", group);
                 return;
             }
         },

@@ -300,7 +300,7 @@ impl InodeOperations for Entry {
         self.uid as u32
     }
 
-    /// MZFAT owners are 16 bits; larger values are clamped to 65535.
+    /// MZFAT owners are 16 bits. Larger values are clamped to 65535.
     fn set_uid(&mut self, uid: u32) {
         self.uid = uid.min(u16::MAX as u32) as u16;
     }
@@ -324,7 +324,7 @@ impl InodeOperations for Entry {
         self.size as u64
     }
 
-    /// The size is managed by the driver (see `truncate`); ignored.
+    /// The size is managed by the driver (see `truncate`)
     fn set_size(&mut self, _size: u64) {}
 
     fn get_blocks(&self) -> Vec<u64> {

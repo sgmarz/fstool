@@ -1,5 +1,5 @@
-//! Virtual File System Layer
-//!
+//! # Virtual File System Layer
+//! ## Overview
 //! The VFS stitches several opened file systems into one directory hierarchy.
 //! The image given on the command line is mounted at `/`; further images can
 //! be mounted on any directory with the `mount` command, hiding the
@@ -12,9 +12,8 @@
 //!
 //! The VFS also enforces read-only mounts and tracks, per mount, whether
 //! there are changes that have not been saved to the image yet.
-//!
-//! © Stephen Marz
-//! 19 December 2026
+//! ## Authors
+//! © Stephen Marz - 19 December 2026
 use crate::{
     fs::{DirEntry, FileSystem, FileType, InodeOperations, NewAttr},
     path::{build_path_noderef, join_path, split_path},

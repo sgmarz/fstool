@@ -1,7 +1,6 @@
-//! ANSI Terminal Constants and Colors
-//!
-//! © Stephen Marz
-//! 8 June 2026
+//! # ANSI Terminal Constants and Colors
+//! ## Authors
+//! © Stephen Marz - 8 June 2026
 #![allow(dead_code)]
 pub const ANSI_NORMAL: &str = "\x1b[0m";
 pub const ANSI_BOLD: &str = "\x1b[1m";
